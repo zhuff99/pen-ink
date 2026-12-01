@@ -1236,7 +1236,7 @@
       plugin.resetZoom(st);
       // A finger tap on a link still opens it.
       window.__linkClicks = 0;
-      const a = t.querySelector('a'); a.scrollIntoView({ block: 'center' }); await sleep(450);   // clicks right after a pen stroke are ignored on purpose
+      const a = t.querySelector('a'); a.scrollIntoView({ block: 'center' }); await sleep(1100);   // taps right after the Pencil are ignored on purpose (palm)
       const ar = a.getBoundingClientRect(), lx = ar.left + 4, ly = ar.top + ar.height / 2;
       touch('touchstart', a, [f(4, lx, ly)]); touch('touchend', a, [], [f(4, lx, ly)]);
       check('a finger tap on a link opens it', window.__linkClicks === 1, window.__linkClicks);
@@ -1775,6 +1775,70 @@
       const twin = JSON.parse(files.get('Annotations/Twin B.json'));
       check('moved notes: two copies of the same drawing merge without doubling', Object.values(twin.sections).reduce((a, l) => a + l.length, 0) === total0 && !files.has('Annotations/Twin A.json'));
       files.delete('Annotations/Twin B.json');
+    }
+
+    // ===== 1.18.1: links can't block the Pencil, palms don't open links, no stray laser dot =====
+    {
+      const st = plugin.sessions.get(view);
+      plugin.stop(view); await plugin.start(view); await sleep(50);
+      const s2 = plugin.sessions.get(view);
+      check('laser: no red dot on screen until the laser is used', !vis(s2.laserBox) && s2.laserDotEl.classList.contains('pa-hidden'));
+      const { t } = await at(26), a = t.querySelector('a');
+      const ev = new Event('dragstart', { bubbles: true, cancelable: true }); a.dispatchEvent(ev);
+      check('links: can\'t be dragged while marking up (the Pencil draws instead)', ev.defaultPrevented && getComputedStyle(a).getPropertyValue('-webkit-user-drag') === 'none');
+      // Drawing a stroke that starts on a link works.
+      plugin.prefs.tool = 'pen'; plugin.refreshToolbars();
+      const ar = a.getBoundingClientRect(), n = plugin.undoStack.length;
+      drawPts([[ar.left + 3, ar.top + ar.height / 2], [ar.left + 40, ar.top + ar.height / 2 + 2], [ar.left + 90, ar.top + ar.height / 2]]);
+      check('links: a stroke that starts on a link draws', plugin.undoStack.length === n + 1);
+      // A palm resting on a link (a big contact), or any touch right after writing, doesn't open it.
+      const f = (id, x, y, r) => ({ identifier: id, clientX: x, clientY: y, radiusX: r, radiusY: r });
+      const lx = ar.left + 4, ly = ar.top + ar.height / 2;
+      window.__linkClicks = 0;
+      touch('touchstart', a, [f(5, lx, ly, 6)]); touch('touchend', a, [], [f(5, lx, ly, 6)]);
+      check('palm: a tap right after writing doesn\'t open a link', window.__linkClicks === 0);
+      await sleep(1100);
+      touch('touchstart', a, [f(6, lx, ly, 32)]); touch('touchend', a, [], [f(6, lx, ly, 32)]);
+      check('palm: a palm-sized touch doesn\'t open a link', window.__linkClicks === 0);
+      touch('touchstart', a, [f(7, lx, ly, 8)]); touch('touchend', a, [], [f(7, lx, ly, 8)]);
+      check('…but a fingertip tap a moment later still does', window.__linkClicks === 1, window.__linkClicks);
+    }
+
+    // ===== markup ends when the pane leaves the note (else coming back, the Pencil scrolled instead) =====
+    {
+      const { wsHandlers } = window.__pi, fire = (ev) => (wsHandlers[ev] || []).forEach(fn => fn());
+      const file0 = view.file;
+      check('session: (marking up to start with)', plugin.sessions.has(view));
+      fire('layout-change');
+      check('session: stays on while the pane still shows the note', plugin.sessions.has(view));
+      view.file = { path: 'Some other note.md' }; fire('file-open');
+      check('session: going to another note in the same pane ends markup', !plugin.sessions.has(view) && !bar());
+      view.file = file0; await plugin.start(view); await sleep(30);
+      view.mode = 'source'; fire('layout-change');
+      check('session: switching the pane to editing ends markup', !plugin.sessions.has(view));
+      view.mode = 'preview'; await plugin.start(view); await sleep(30);
+      check('session: starting again afterwards works', plugin.sessions.has(view) && !!bar());
+    }
+
+    // ===== ink beside a table shows (Obsidian makes table blocks scroll sideways, which clipped it) =====
+    {
+      const tsec = [...document.querySelectorAll('.markdown-preview-section > div.el-table')][0];
+      tsec.scrollIntoView({ block: 'center' }); await sleep(80);
+      check('table: (the table block scrolls sideways, like Obsidian\'s)', !!tsec && tsec.style.overflowX !== '');
+      check('table: a table that fits lets ink show past its edges', getComputedStyle(tsec).overflowX === 'visible', getComputedStyle(tsec).overflowX);
+      plugin.prefs.tool = 'pen'; plugin.prefs.smoothing = 0; plugin.refreshToolbars();
+      const r = tsec.getBoundingClientRect(), y = r.top + r.height / 2, x0 = r.right + 20;
+      drawPts([[x0, y], [x0 + 30, y + 4], [x0 + 60, y]]);
+      const a = plugin.undoStack[plugin.undoStack.length - 1];
+      check('table: ink beside the table belongs to it and is drawn', a.key === tsec.dataset.paKey && tsec.querySelectorAll('.pa-layer-ink path').length > 0);
+      // A table too wide for the page keeps scrolling; ink started beside it goes to a block that shows it.
+      const table = tsec.querySelector('table'); table.style.width = '2400px'; tsec.paChild.draw();
+      check('table: a too-wide table keeps scrolling sideways', getComputedStyle(tsec).overflowX === 'auto');
+      drawPts([[r.right + 20, y + 10], [r.right + 50, y + 14], [r.right + 80, y + 10]]);
+      const b = plugin.undoStack[plugin.undoStack.length - 1], bel = [...document.querySelectorAll('[data-pa-key]')].find(e => e.dataset.paKey === b.key);
+      check('table: …and ink started beside it goes to a block that can show it', b.key !== tsec.dataset.paKey && bel && getComputedStyle(bel).overflowX === 'visible', b.key);
+      table.style.width = ''; tsec.paChild.draw();
+      plugin.undoLast(); plugin.undoLast(); plugin.prefs.smoothing = 30;
     }
 
     // 11. Done removes the toolbar.

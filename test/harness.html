@@ -93,7 +93,8 @@
     else if (i % 10 === 0) blocks.push('## Heading ' + i);
     else blocks.push('Paragraph ' + i + '. The quick brown fox jumps over the lazy dog, then reads a few more words so the line wraps nicely across the page width.');
   }
-  if (!DEMO) blocks.push('Same words twice.', 'Same words twice.', '- list item B');   // identical blocks must not share ink; a block equal to a line of an earlier list is still a first
+  if (!DEMO) blocks.push('Same words twice.', 'Same words twice.', '- list item B');
+  if (!DEMO) blocks.push('| Obj | Topic | Done |\n|---|---|---|\n| 1.1 | Security Controls | no |\n| 1.2 | Fundamental Concepts | no |');   // a table block, built like Obsidian's   // identical blocks must not share ink; a block equal to a line of an earlier list is still a first
   let text, metaSections;
   // Obsidian's section list for the note (metadataCache), one entry per block.
   function index() {
@@ -110,7 +111,7 @@
   const inside = (p, k) => k.startsWith(p + '/') && !k.slice(p.length + 1).includes('/');
   const mkFile = (p) => { const f = new O.TFile(p); f.extension = p.split('.').pop(); return f; };
   const mkFolder = (p) => { const f = new O.TFolder(p); Object.defineProperty(f, 'children', { get: () => [...[...files.keys()].filter(k => inside(p, k)).map(mkFile), ...[...folders].filter(k => inside(p, k)).map(mkFolder)] }); return f; };
-  const vaultHandlers = {}, metaHandlers = {};
+  const vaultHandlers = {}, metaHandlers = {}, wsHandlers = {};
   // Just enough of the Vault API, backed by the in-memory `files` map.
   const vaultApi = {
     getAbstractFileByPath: (p) => files.has(p) ? mkFile(p) : folders.has(p) ? mkFolder(p) : null,
@@ -158,7 +159,7 @@
       getActiveViewOfType: () => view,
       iterateAllLeaves: (fn) => fn(leaf),
       onLayoutReady: (fn) => setTimeout(fn, 0),
-      on: () => ({ off() {} }),
+      on: (name, fn) => { (wsHandlers[name] = wsHandlers[name] || []).push(fn); return { off() {} }; },
     },
     metadataCache: {
       getCache: (p) => (p === NOTE ? { sections: metaSections } : null),
@@ -192,6 +193,11 @@
       if (b.startsWith('```')) el.innerHTML = '<pre><code>' + b.split('\n').slice(1, -1).join('\n') + '</code></pre>';
       else if (b.startsWith('- ')) el.innerHTML = '<ul>' + b.split('\n').map(l => '<li>' + l.slice(2) + '</li>').join('') + '</ul>';
       else if (b.startsWith('## ')) el.innerHTML = '<h2>' + b.slice(3) + '</h2>';
+      else if (b.startsWith('| ')) {   // like Obsidian: <div class="el-table" style="overflow-x: auto"><table>
+        const rows = b.split('\n').filter(l => !/^\|-/.test(l)).map(l => l.split('|').slice(1, -1).map(c => c.trim()));
+        el.className = 'el-table'; el.style.overflowX = 'auto';
+        el.innerHTML = '<table><thead><tr>' + rows[0].map(c => '<th>' + c + '</th>').join('') + '</tr></thead><tbody>' + rows.slice(1).map(r => '<tr>' + r.map(c => '<td>' + c + '</td>').join('') + '</tr>').join('') + '</tbody></table>';
+      }
       else if (b.startsWith('# ')) el.innerHTML = '<h1>' + b.slice(2) + '</h1>';
       else if (DEMO) el.innerHTML = '<p>' + b + '</p>';
       else el.innerHTML = '<p>' + b + ' <a href="#" onclick="window.__linkClicks=(window.__linkClicks||0)+1;return false">a link</a></p>';
@@ -229,7 +235,7 @@
   };
 
   // Hooks for scripted tests
-  window.__pi = { plugin, view, app, files, render, vaultHandlers, NOTE, O, blocks, edit };
+  window.__pi = { plugin, view, app, files, render, vaultHandlers, NOTE, O, blocks, edit, wsHandlers };
   window.__ready = true;
 })().catch((e) => { document.body.insertAdjacentHTML('afterbegin', '<pre style="color:red">' + e.stack + '</pre>'); window.__error = e; });
 </script>

@@ -2,6 +2,19 @@
 
 Newest first. Updates arrive through **Settings → Community plugins → Check for updates**.
 
+## 1.18.1
+
+- The Pencil draws over links again. On an iPad, pressing on a link could start dragging the link instead of drawing,
+  so a table full of links couldn't be marked up. While you mark up, links and images can't be dragged.
+- Better palm rejection: a palm resting on a link, or any touch while you're writing, no longer opens the link and
+  jumps to another note.
+- No more red laser dot stuck in the top-left corner when you aren't using the laser.
+- Ink drawn beside a table shows again. Obsidian lets table blocks scroll sideways, which hid any ink outside the
+  table's edges (it was saved, just never shown). Tables that fit the page now let ink spill past their edges; for a
+  table too wide for the page, ink started beside it goes to the paragraph next to it so it stays visible.
+- Marking up now ends when you switch the pane to another note or to editing. Left running, coming back to the note
+  could leave the Pencil scrolling and selecting text instead of drawing until you turned markup off and on.
+
 ## 1.18.0
 
 - **Letters keep their shape when you lift the pen.** Sharp turns, like the bottom of an R's stem or the corner of an

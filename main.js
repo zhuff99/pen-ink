@@ -823,6 +823,19 @@ function makeLayer(cls) {
   return svg;
 }
 
+// Obsidian gives table blocks an inline `overflow-x: auto` so a too-wide table can scroll sideways.
+// A scrolling box clips whatever is outside it, so ink drawn beside a table (it's attached to the
+// table's block) never showed. When the table fits, the scrolling isn't needed: let ink spill past
+// the edges. When it doesn't fit, keep the scrolling (see sectionAt for ink drawn beside it).
+function unclipTable(el) {
+  const t = el.querySelector(':scope > table, :scope > * > table');
+  if (!t) return;
+  const fits = t.offsetWidth <= el.clientWidth + 1;
+  const want = fits ? 'visible' : 'auto';
+  if (el.style.overflowX !== want) css(el, { overflowX: want });
+}
+const clipsInk = (el) => { const cs = getComputedStyle(el); return cs.overflowX !== 'visible' || cs.overflowY !== 'visible'; };
+
 // Tiny DOM helper: h('div', 'class names', child, child...)
 function h(tag, cls, ...kids) {
   const el = activeDocument.createElement(tag);
@@ -878,6 +891,7 @@ class SectionChild extends MarkdownRenderChild {
 
   draw() {
     if (!this.inkLayer) return;
+    unclipTable(this.containerEl);
     const w = this.width(), selected = this.plugin.selected;
     this.hlLayer.replaceChildren();
     this.inkLayer.replaceChildren();
@@ -1069,18 +1083,25 @@ class PenInk extends Plugin {
     });
     this.app.workspace.onLayoutReady(addButtons);
     this.registerEvent(this.app.workspace.on('layout-change', addButtons));
-    // A pane that was closed while marking up: end its session (listeners, toolbar, timers).
-    this.registerEvent(this.app.workspace.on('layout-change', () => {
+    // End a session when its pane no longer shows that note in reading view: closed, moved to another
+    // window, switched to another note, or switched to editing. (Left running, coming back to the note
+    // found a session that no longer matched the page: the Pencil scrolled and selected text instead.)
+    const checkSessions = () => {
       for (const [v, st] of [...this.sessions]) {
         const c = v.containerEl;
-        if (c && (!c.isConnected || (st.doc && c.ownerDocument !== st.doc))) this.stop(v);   // closed, or moved to another window
+        const gone = c && (!c.isConnected || (st.doc && c.ownerDocument !== st.doc));
+        const otherNote = st.notePath && (!v.file || v.file.path !== st.notePath);
+        const editing = v.getMode && v.getMode() !== 'preview';
+        if (gone || otherNote || editing) this.stop(v);
       }
-    }));
+    };
+    for (const ev of ['layout-change', 'file-open', 'active-leaf-change']) this.registerEvent(this.app.workspace.on(ev, checkSessions));
 
     this.registerEvent(this.app.vault.on('rename', async (file, oldPath) => {
       // An ink file moved into place (Sync delivers a moved note's ink this way): pick it up.
       if (file instanceof TFile && file.path.endsWith('.json')) { this.onInkFileChanged(file); return; }
       if (!(file instanceof TFile) || !oldPath.endsWith('.md')) return;
+      for (const st of this.sessions.values()) if (st.notePath === oldPath) st.notePath = file.path;   // same note, new name: keep marking up
       for (const m of [this.noteText, this.seenKeys, this.lostKeys, this.editQueue]) if (m.has(oldPath)) { m.set(file.path, m.get(oldPath)); m.delete(oldPath); }
       try {
         const loading = this.cache.get(oldPath);
@@ -1639,6 +1660,9 @@ class PenInk extends Plugin {
     for (const el of this.sections(root)) {
       if (notePath && el.dataset.paPath !== notePath) continue;   // e.g. skip an embedded note's paragraphs
       const r = el.getBoundingClientRect();
+      // A block that clips (a table too wide for the page, which scrolls) can't show ink outside its
+      // box: ink started beside it goes to the nearest block that can.
+      if ((x < r.left || x > r.right) && clipsInk(el)) continue;
       if (y >= r.top && y <= r.bottom) return el;
       const d = Math.min(Math.abs(y - r.top), Math.abs(y - r.bottom));
       if (d < bestDist) { bestDist = d; best = el; }
@@ -1661,7 +1685,7 @@ class PenInk extends Plugin {
     if (stale && view.previewMode && view.previewMode.rerender) view.previewMode.rerender(true);
     const P = this.prefs;
     const root = view.contentEl;
-    const st = { view, root, stroke: null, eraserId: null, lastErase: null, lastPenTime: 0, penDownAt: 0, tap: null, lasso: null, moving: null, hold: null, laserId: null, laserPts: [], laserDot: null, laserSeen: 0, laserRaf: 0, zoom: { s: 1, tx: 0, ty: 0 }, pinch: null };
+    const st = { view, root, notePath: view.file ? view.file.path : null, stroke: null, eraserId: null, lastErase: null, lastPenTime: 0, penDownAt: 0, tap: null, lasso: null, moving: null, hold: null, laserId: null, laserPts: [], laserDot: null, laserSeen: 0, laserRaf: 0, zoom: { s: 1, tx: 0, ty: 0 }, pinch: null };
     // What pinch-zoom magnifies: the reading view's outer box (see setZoom).
     st.zoomEl = root.querySelector('.markdown-reading-view') || root.querySelector('.markdown-preview-view');
     st.scroller = root.querySelector('.markdown-preview-view');   // what one-finger scrolling moves
@@ -1692,13 +1716,13 @@ class PenInk extends Plugin {
     root.appendChild(st.lassoBox);
 
     // Laser pointer: a glowing red dot with a short fading trail. Never saved, nothing to undo.
-    st.laserBox = h('div', 'pa-laser pa-hidden');
-    st.laserBox.className = 'pa-laser';
+    st.laserBox = h('div', 'pa-laser pa-hidden');   // shown only while the laser is in use (laserMove)
     st.laserSvg = activeDocument.createElementNS(SVGNS, 'svg');
     st.laserTrail = activeDocument.createElementNS(SVGNS, 'g');
     st.laserDotEl = activeDocument.createElementNS(SVGNS, 'circle');
     st.laserDotEl.setAttribute('r', '5'); st.laserDotEl.setAttribute('fill', '#ff3b30');
     st.laserDotEl.setAttribute('stroke', '#fff'); st.laserDotEl.setAttribute('stroke-width', '1.5');
+    st.laserDotEl.classList.add('pa-hidden');
     st.laserSvg.append(st.laserTrail, st.laserDotEl);
     st.laserBox.appendChild(st.laserSvg);
     root.appendChild(st.laserBox);
@@ -1775,6 +1799,7 @@ class PenInk extends Plugin {
         P.vx = 0.75 * (dx / dt) + 0.25 * P.vx; P.vy = 0.75 * (dy / dt) + 0.25 * P.vy;
         P.x = t.clientX; P.y = t.clientY; P.t = now;
         P.moved = Math.max(P.moved, Math.hypot(t.clientX - P.x0, t.clientY - P.y0));
+        P.size = Math.max(P.size || 0, t.radiusX || 0, t.radiusY || 0);
         this.panBy(st, dx, dy);
       } else if (fingerOn() && !inToolbar(e) && reading()) { e.preventDefault(); e.stopPropagation(); }   // the drawing finger mustn't scroll
       if (!st.tap) return;
@@ -1797,7 +1822,7 @@ class PenInk extends Plugin {
         const P = st.pan, now = e.timeStamp || performance.now();
         st.pan = null;
         const twoFinger = st.tap && st.tap.max > 1;
-        if (P.moved < 8 && now - P.t0 < 500 && !twoFinger) this.fingerTap(P.x0, P.y0);    // a tap: let links etc. work
+        if (P.moved < 8 && now - P.t0 < 500 && !twoFinger && !this.palmish(st, P)) this.fingerTap(P.x0, P.y0);    // a tap: let links etc. work
         else if (now - P.t < 80) this.glide(st, P.vx, P.vy);                               // keep sliding a bit
       }
       if (!st.tap || e.touches.length) return;
@@ -1825,6 +1850,7 @@ class PenInk extends Plugin {
     const disarmHold = () => { if (st.hold) window.clearTimeout(st.hold.timer); st.hold = null; };
 
     st.onDown = (e) => {
+      if (e.pointerType === 'pen') st.penAt = Date.now();
       if (e.pointerType === 'pen' && !inToolbar(e)) {
         st.penDownAt = Date.now();
         st.pendingFinger = null;
@@ -1904,6 +1930,7 @@ class PenInk extends Plugin {
     };
 
     st.onMove = (e) => {
+      if (e.pointerType === 'pen' && e.buttons) st.penAt = Date.now();
       const F = st.pendingFinger;
       if (F && e.pointerId === F.pointerId) {
         e.preventDefault();
@@ -1961,10 +1988,11 @@ class PenInk extends Plugin {
       if (F && e.pointerId === F.pointerId) {
         st.pendingFinger = null;
         if (P.tool === 'lasso' && this.selected.size && !this.handleAt(st, e.clientX, e.clientY)) { this.clearSelection(); return; }
-        this.fingerTap(e.clientX, e.clientY);
+        if (!this.palmish(st, null)) this.fingerTap(e.clientX, e.clientY);
         return;
       }
       if (e.pointerId === st.fingerId) st.fingerId = null;
+      if (e.pointerType === 'pen') st.penAt = Date.now();
       if (e.pointerType === 'pen' || e.pointerType === 'touch') hideRing();
       if (st.laserId != null && e.pointerId === st.laserId) { st.laserId = null; st.lastPenTime = Date.now(); return; }
       if (st.lasso && e.pointerId === st.lasso.id) { st.lastPenTime = Date.now(); this.finishLasso(st); return; }
@@ -2013,6 +2041,9 @@ class PenInk extends Plugin {
       if (Date.now() - st.lastPenTime < 400 && !inToolbar(e)) { e.preventDefault(); e.stopPropagation(); }
     };
     st.onScroll = () => this.updateSelectionBox(st);
+    // Links and images are draggable: on an iPad a Pencil pressed on a link could start dragging it
+    // and the stroke never began (a table full of links couldn't be drawn on). Not while marking up.
+    st.onDragStart = (e) => { if (reading() && !inToolbar(e)) e.preventDefault(); };
 
     root.addEventListener('touchstart', st.onTouchStart, { passive: false });
     root.addEventListener('touchmove', st.onTouchMove, { passive: false });
@@ -2030,6 +2061,7 @@ class PenInk extends Plugin {
     root.addEventListener('click', st.onClick, true);
     root.addEventListener('contextmenu', st.onContext, true);
     root.addEventListener('scroll', st.onScroll, true);
+    root.addEventListener('dragstart', st.onDragStart, true);
 
     st.toolbar = this.buildToolbar(view, st);
     root.append(st.toolbar.el, ...st.toolbar.extras);
@@ -2058,6 +2090,7 @@ class PenInk extends Plugin {
     r.removeEventListener('click', st.onClick, true);
     r.removeEventListener('contextmenu', st.onContext, true);
     r.removeEventListener('scroll', st.onScroll, true);
+    r.removeEventListener('dragstart', st.onDragStart, true);
     r.classList.remove('pa-annotating', 'pa-no-cursor', 'pa-zoomed', 'pa-cur-move', 'pa-cur-rotate', 'pa-cur-nwse', 'pa-cur-nesw', 'pa-cur-tool', 'pa-cur-select');
     cssVars(r, { '--pa-cursor': '' });
     if (st.zoomEl) { css(st.zoomEl, { transform: '' }); st.zoomEl.classList.remove('pa-zoom-target'); }   // back to 100%
@@ -2256,7 +2289,13 @@ class PenInk extends Plugin {
   // ----- finger scrolling (annotation mode) -----------------------------------------
   panStart(t, e) {
     const now = e.timeStamp || performance.now();
-    return { id: t.identifier, x: t.clientX, y: t.clientY, x0: t.clientX, y0: t.clientY, t: now, t0: now, vx: 0, vy: 0, moved: 0 };
+    return { id: t.identifier, x: t.clientX, y: t.clientY, x0: t.clientX, y0: t.clientY, t: now, t0: now, vx: 0, vy: 0, moved: 0, size: Math.max(t.radiusX || 0, t.radiusY || 0) };
+  }
+
+  // A quick touch that should NOT press a link: a palm (a big contact), or any touch while you're
+  // writing (the Pencil was used in the last second). Resting your hand must never open a note.
+  palmish(st, P) {
+    return (P && P.size > 20) || Date.now() - (st.penAt || 0) < 1000;
   }
 
   // Move the page with a finger: up/down scrolls the note; when zoomed, whatever scrolling can't

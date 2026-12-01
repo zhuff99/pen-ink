@@ -36,6 +36,8 @@
 
 .pa-halo { stroke: var(--interactive-accent); stroke-opacity: 0.3; }
 
+.pa-annotating .markdown-preview-view a,
+.pa-annotating .markdown-preview-view img { -webkit-user-drag: none; }   /* a Pencil on a link draws, never drags it */
 .pa-annotating .markdown-preview-view {
   -webkit-user-select: none;
   user-select: none;
