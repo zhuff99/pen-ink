@@ -2,6 +2,20 @@
 
 Newest first. Updates arrive through **Settings → Community plugins → Check for updates**.
 
+## 1.18.0
+
+- **Letters keep their shape when you lift the pen.** Sharp turns, like the bottom of an R's stem or the corner of an
+  L, were rounded off when a stroke was finished, so a stem that doubled back came out about a third shorter. Lines
+  now go all the way into their corners. This also fixes writing you've already done.
+- **Ink stays editable after moving notes**, including when the move happened on another device and arrived through
+  Sync: drawings that showed but couldn't be erased or selected work again, and ink that Sync moves into place shows
+  up right away.
+- **A clearer folder name.** New vaults keep drawings in a **Pen Ink drawings** folder, so nobody deletes it by
+  mistake. Vaults that already have drawings in an `Annotations` folder keep using it (a folder by that name with
+  your own notes in it is left alone). Changing the folder in settings and tapping **Move** now moves your drawings
+  there for you, merging any that are already there; other devices follow along.
+- When Sync delivers a moved note's drawing twice, the copies are merged instead of doubling every stroke.
+
 ## 1.17.0
 
 - **Hide or show ink.** A command that hides every drawing so you can read the clean note, without deleting anything.

@@ -15,7 +15,8 @@ and is saved in its own file, so the Markdown underneath stays exactly as you wr
 
 It's made for the iPad and Apple Pencil, and it works just as well with a mouse or another pen on desktop.
 
-**New in 1.17:** hide your ink for a moment, and select all ink at once. **1.16:** draw with a finger on your phone. **1.15:** ink follows your edits, and ink from a rewritten
+**New in 1.18:** letters keep their exact shape when you lift the pen, and ink stays editable after you move notes
+around. **1.17:** hide your ink for a moment, select all ink at once, and tool-shaped pointers. **1.15:** ink follows your edits, and ink from a rewritten
 paragraph can be brought back.
 [See what's new](https://github.com/zhuff99/pen-ink/blob/main/CHANGELOG.md)
 
@@ -65,8 +66,9 @@ eraser end or a held side button erases without switching tools.
 
 ## Your notes stay yours
 
-Pen Ink never edits a note. Each note's ink is a small `.json` file in an **`Annotations`** folder that mirrors your
-vault, for example `Annotations/Biology/Photosynthesis.json` for `Biology/Photosynthesis.md`.
+Pen Ink never edits a note. Each note's ink is a small `.json` file in a **`Pen Ink drawings`** folder that mirrors
+your vault, for example `Pen Ink drawings/Biology/Photosynthesis.json` for `Biology/Photosynthesis.md`. (Vaults that
+started before 1.18 keep their `Annotations` folder.)
 
 - Rename or move a note and its ink moves with it.
 - Ink is pinned to the paragraph you drew on, so it stays put when you scroll or when other parts of the note change.
@@ -87,7 +89,7 @@ vault, for example `Annotations/Biology/Photosynthesis.json` for `Biology/Photos
 
 | Setting | What it does |
 | --- | --- |
-| Ink folder | Where drawings are saved. `Annotations` by default. |
+| Ink folder | Where drawings are saved. `Pen Ink drawings` by default (`Annotations` in vaults from before 1.18). Changing it moves your drawings there. |
 | Draw with finger | One finger draws, two scroll and zoom. On by default on phones; once you use a pen, fingers scroll again until Done. |
 | Hold to straighten | Pause at the end of a stroke to snap it straight. |
 | Straight highlighter | Every highlight is drawn as a straight line. |
@@ -143,7 +145,7 @@ onto more lines, marks inside that paragraph can sit a little off from their wor
 <details>
 <summary><b>What if I uninstall the plugin?</b></summary>
 
-Your notes are untouched, because nothing was ever written into them. The ink files stay in the `Annotations` folder
+Your notes are untouched, because nothing was ever written into them. The ink files stay in the `Pen Ink drawings` (or `Annotations`) folder
 until you delete them. Reinstall and point it at the same folder, and every drawing comes back.
 </details>
 

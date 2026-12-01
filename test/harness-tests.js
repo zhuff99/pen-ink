@@ -1645,6 +1645,55 @@
       plugin.prefs.barVertical = false;
     }
 
+    // ===== notes moved on another device (Sync) keep working ink =====
+    {
+      const { vaultHandlers, O } = window.__pi, json = 'Annotations/Folder/Long test note.json';
+      await sleep(700);   // no save pending
+      const d = plugin.inkData(NOTE), k = plugin.sections(view.contentEl).find(el => el.dataset.paPath === NOTE).dataset.paKey;
+      // Sync moves the ink file into place (a rename), carrying a stroke drawn on the other device.
+      const extra = { kind: 'pen', color: '#2b8a3e', width: 3, opacity: 1, pts: [[0.1, 5], [0.3, 6]] };
+      const onDisk = JSON.parse(files.get(json)); (onDisk.sections[k] = onDisk.sections[k] || []).push(extra);
+      files.set(json, JSON.stringify(onDisk));
+      for (const fn of vaultHandlers.rename || []) await fn(new O.TFile(json), 'Annotations/Old place/Long test note.json');
+      await sleep(50);
+      check('moved notes: ink that Sync moves into place shows up', (d.sections[k] || []).some(s => s.color === '#2b8a3e'));
+      // Paragraphs left pointing at the note's old name: ink would show but couldn't be touched.
+      plugin.stop(view); await sleep(30);
+      for (const el of view.contentEl.querySelectorAll('[data-pa-path]')) { el.dataset.paPath = 'Old place/Long test note.md'; if (el.paChild) el.paChild.notePath = 'Old place/Long test note.md'; }
+      await plugin.start(view); await sleep(50);
+      const names = [...view.contentEl.querySelectorAll('[data-pa-path]')].map(el => el.dataset.paPath);
+      check('moved notes: marking up ties every paragraph back to the note', names.length > 10 && names.every(p => p === NOTE), [...new Set(names)]);
+      const st2 = plugin.sessions.get(view);
+      check('…so its ink can be selected (and erased) again', plugin.selectAll(st2) > 0);
+      plugin.clearSelection(); plugin.prefs.tool = 'pen'; plugin.refreshToolbars();
+    }
+
+    // ===== letters keep their shape when the pen lifts (sharp turns aren't cut short) =====
+    {
+      const { r } = await at(30);
+      plugin.prefs.tool = 'pen'; plugin.prefs.pen.type = 'ball'; plugin.prefs.smoothing = 0; plugin.prefs.holdToStraighten = false; plugin.refreshToolbars();
+      const lastPath = () => { const a = plugin.undoStack[plugin.undoStack.length - 1]; const el = [...document.querySelectorAll('[data-pa-key]')].find(e => e.dataset.paKey === a.key); return [...el.querySelectorAll('.pa-layer-ink path')].pop(); };
+      // An R's stem: straight down 100px, then back up the same line.
+      const x = r.left + 80, y = r.top + 10, pts = [];
+      for (let i = 0; i <= 25; i++) pts.push([x, y + i * 4]);
+      for (let i = 1; i <= 25; i++) pts.push([x, y + 100 - i * 4]);   // back up the same line
+      drawPts(pts);
+      // Measure the drawn line itself (a bounding box would also count the curve's invisible control points).
+      const along = (p) => { const m = p.getScreenCTM(), len = p.getTotalLength(); return Array.from({ length: 201 }, (_, k) => { const q = p.getPointAtLength(len * k / 200); return [m.a * q.x + m.c * q.y + m.e, m.b * q.x + m.d * q.y + m.f]; }); };
+      const lowest = Math.max(...along(lastPath()).map(q => q[1]));
+      check('letters: a stem that turns back keeps its full length after lifting', Math.abs(lowest - (y + 100)) < 2, [Math.round(lowest - y), 100]);
+      // An L: down 80px, then right 80px. The corner stays a corner.
+      const x2 = r.left + 200, y2 = r.top + 10, L = [];
+      for (let i = 0; i <= 20; i++) L.push([x2, y2 + i * 4]);
+      for (let i = 1; i <= 20; i++) L.push([x2 + i * 4, y2 + 80]);
+      drawPts(L);
+      const p = lastPath(), m = p.getScreenCTM(), len = p.getTotalLength();
+      let best = Infinity;
+      for (let k = 0; k <= 200; k++) { const q = p.getPointAtLength(len * k / 200), sx = m.a * q.x + m.c * q.y + m.e, sy = m.b * q.x + m.d * q.y + m.f; best = Math.min(best, Math.hypot(sx - x2, sy - (y2 + 80))); }
+      check('letters: a corner (like an L) stays sharp', best < 2, Math.round(best * 10) / 10);
+      plugin.prefs.smoothing = 30; plugin.prefs.holdToStraighten = true;
+    }
+
     // ===== the mouse pointer matches the tool =====
     {
       const sc = view.contentEl.querySelector('.markdown-preview-view'), cur = () => getComputedStyle(sc).cursor;
@@ -1670,6 +1719,62 @@
       pick('lasso');
       check('cursor: Select is an arrow', cur() === 'default', cur());
       pick('pen'); plugin.prefs.pen.color = '#e03131'; plugin.refreshToolbars();
+    }
+
+    // ===== the ink folder: a self-explaining name for new vaults, existing ones keep theirs =====
+    {
+      const { O } = window.__pi, folders = { add: (p) => window.__pi.app.vault.createFolder(p) };
+      check('folder: a vault with drawings in "Annotations" keeps using it', plugin.inkFolder() === 'Annotations' && plugin.prefs.folder === 'Annotations' && plugin.folderChosen === true, [plugin.inkFolder(), plugin.prefs.folder]);
+      plugin.folderChosen = false; const had = plugin.app.vault.getAbstractFileByPath('Annotations');
+      // A brand-new vault: no old folder.
+      const real = plugin.app.vault.getAbstractFileByPath, pf = plugin.prefs.folder;
+      plugin.app.vault.getAbstractFileByPath = (p) => (p === 'Annotations' ? null : real(p)); plugin.prefs.folder = '';   // fresh: nothing saved yet
+      check('folder: a new vault saves drawings in "Pen Ink drawings"', plugin.inkFolder() === 'Pen Ink drawings', plugin.inkFolder());
+      plugin.app.vault.getAbstractFileByPath = real; plugin.prefs.folder = pf; plugin.folderChosen = true;
+      // Changing the folder in settings moves the drawings along.
+      await sleep(700);
+      const before = [...files.keys()].filter(k => k.startsWith('Annotations/')), n = before.length;
+      const d0 = plugin.inkData(NOTE), count = Object.values(d0.sections).reduce((a, l) => a + l.length, 0);
+      await plugin.changeFolder('Pen Ink drawings'); await sleep(80);
+      const after = [...files.keys()].filter(k => k.startsWith('Pen Ink drawings/'));
+      check('folder: changing it moves every drawing to the new folder', n > 0 && after.length === n && ![...files.keys()].some(k => k.startsWith('Annotations/')), [n, after.length]);
+      const d1 = plugin.inkData(NOTE) || await plugin.loadInk(NOTE);
+      check('…and the note\'s ink is all still there', Object.values(d1.sections).reduce((a, l) => a + l.length, 0) === count && plugin.dataPath(NOTE) === 'Pen Ink drawings/Folder/Long test note.json');
+      await plugin.changeFolder('Annotations'); await sleep(80);
+      check('…and back again', [...files.keys()].some(k => k === 'Annotations/Folder/Long test note.json') && ![...files.keys()].some(k => k.startsWith('Pen Ink drawings/')));
+      // Someone's own "Annotations" folder (notes, no drawings) is never taken over.
+      plugin.folderChosen = false; const pf2 = plugin.prefs.folder; plugin.prefs.folder = '';
+      const realGet = plugin.app.vault.getAbstractFileByPath;
+      plugin.app.vault.getAbstractFileByPath = (p) => { if (p !== 'Annotations') return realGet(p); const f = new O.TFolder(p); const n = new O.TFile('Annotations/My reading notes.md'); n.extension = 'md'; f.children = [n]; return f; };
+      check('folder: a user\'s own "Annotations" folder (no drawings in it) isn\'t adopted', plugin.inkFolder() === 'Pen Ink drawings', plugin.inkFolder());
+      plugin.app.vault.getAbstractFileByPath = realGet; plugin.prefs.folder = pf2; plugin.folderChosen = true;
+      // A folder inside the old one: refused, nothing moves, the folder stays.
+      const snap = JSON.stringify([...files.keys()].sort());
+      const okNested = await plugin.changeFolder('Annotations/Inside');
+      check('folder: moving into a folder inside the old one is refused, nothing changes', okNested === false && plugin.inkFolder() === 'Annotations' && JSON.stringify([...files.keys()].sort()) === snap);
+      // A drawing already in the new folder: merged, nothing doubled.
+      await sleep(700);
+      const cur = JSON.parse(files.get('Annotations/Folder/Long test note.json')), k0 = Object.keys(cur.sections).find(k => cur.sections[k].length);
+      const extra = { kind: 'pen', color: '#5f3dc4', width: 2, opacity: 1, pts: [[0.2, 3], [0.4, 4]] };
+      const other = { version: 1, sections: { [k0]: [cur.sections[k0][0], extra] } };   // one shared stroke, one new
+      folders.add('Pen Ink drawings'); folders.add('Pen Ink drawings/Folder'); files.set('Pen Ink drawings/Folder/Long test note.json', JSON.stringify(other));
+      const total0 = Object.values(cur.sections).reduce((a, l) => a + l.length, 0);
+      const okMerge = await plugin.changeFolder('Pen Ink drawings'); await sleep(80);
+      const merged = JSON.parse(files.get('Pen Ink drawings/Folder/Long test note.json'));
+      const total1 = Object.values(merged.sections).reduce((a, l) => a + l.length, 0);
+      check('folder: a drawing already in the new folder is merged (nothing doubled, nothing lost)', okMerge && total1 === total0 + 1 && merged.sections[k0].some(s => s.color === '#5f3dc4') && !files.has('Annotations/Folder/Long test note.json'), [total0, total1]);
+      await plugin.changeFolder('Annotations'); await sleep(80);
+      // Another device moved the folder (its settings synced here): follow it.
+      plugin._data = { ...plugin.prefs, folder: 'Synced folder' }; await plugin.onExternalSettingsChange();
+      check('folder: follows a folder change made on another device', plugin.inkFolder() === 'Synced folder');
+      plugin._data = { ...plugin.prefs, folder: 'Annotations' }; await plugin.onExternalSettingsChange();
+      // Sync delivered a moved note's ink twice (old and new name both present): merged, not doubled.
+      files.set('Annotations/Twin A.json', JSON.stringify(cur)); files.set('Annotations/Twin B.json', JSON.stringify(cur));
+      for (const fn of window.__pi.vaultHandlers.rename || []) await fn(new O.TFile('Twin B.md'), 'Twin A.md');
+      await sleep(30);
+      const twin = JSON.parse(files.get('Annotations/Twin B.json'));
+      check('moved notes: two copies of the same drawing merge without doubling', Object.values(twin.sections).reduce((a, l) => a + l.length, 0) === total0 && !files.has('Annotations/Twin A.json'));
+      files.delete('Annotations/Twin B.json');
     }
 
     // 11. Done removes the toolbar.

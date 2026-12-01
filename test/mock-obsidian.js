@@ -71,6 +71,7 @@
     addText(fn) { return this._ctl(fn); }
     addToggle(fn) { return this._ctl(fn); }
     addSlider(fn) { return this._ctl(fn); }
+    addButton(fn) { const b = { setButtonText: () => b, setCta: () => b, setDisabled: (x) => { b.disabled = x; return b; }, onClick: (f) => { b.click = f; return b; } }; this.button = b; fn(b); return this; }
   }
   class TAbstractFile { constructor(path) { this.path = path; } }
   class TFile extends TAbstractFile {}

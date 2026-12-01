@@ -8,12 +8,13 @@
 (function () {
 'use strict';
 const obsidian = require('obsidian');
-const { Plugin, MarkdownView, MarkdownRenderChild, Notice, normalizePath, Platform, addIcon, PluginSettingTab, Setting, TFile } = obsidian;
+const { Plugin, MarkdownView, MarkdownRenderChild, Notice, normalizePath, Platform, addIcon, PluginSettingTab, Setting, TFile, TFolder } = obsidian;
 
 // ---------------------------------------------------------------------------
 // Settings you might want to tweak
 // ---------------------------------------------------------------------------
-const FOLDER = 'Annotations';   // default ink folder (changeable in settings)
+const FOLDER = 'Pen Ink drawings';   // default ink folder (changeable in settings): says what it is, so nobody deletes it by mistake
+const LEGACY_FOLDER = 'Annotations';  // the default before 1.18: vaults that have it keep using it
 const SWATCHES = ['#ffd400', '#40c057', '#f06595', '#e03131', '#1c7ed6', '#000000'];
 const KNOB_GAP = 30;   // px from the bottom of the selection box to the center of its rotate knob
 const SIZES = { pen: [1.5, 2.5, 4, 7], hl: [10, 16, 24, 32], shape: [1.5, 2.5, 4, 7], eraser: [6, 12, 20, 30] };   // px: stroke widths; eraser radius
@@ -164,6 +165,23 @@ function matchEdits(before, after, hasInk) {
   return { moves, lost: gone.filter(g => !used.has(g)) };
 }
 
+// Add to `target` the strokes of `source` it doesn't have yet (compared by content, counting
+// repeats), so merging two copies of the same drawing never doubles it. Returns true if anything was added.
+function unionInk(target, source) {
+  let added = false;
+  for (const k of Object.keys(source.sections || {})) {
+    const have = new Map();
+    for (const s of target.sections[k] || []) { const j = JSON.stringify(s); have.set(j, (have.get(j) || 0) + 1); }
+    for (const s of source.sections[k] || []) {
+      const j = JSON.stringify(s), n = have.get(j) || 0;
+      if (n) { have.set(j, n - 1); continue; }
+      (target.sections[k] = target.sections[k] || []).push(s);
+      added = true;
+    }
+  }
+  return added;
+}
+
 const isColor = (c) => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c);
 const clone = (o) => JSON.parse(JSON.stringify(o));
 
@@ -227,11 +245,19 @@ function mergePrefs(saved) {
 }
 
 // Appends a smooth curve through `arr` (px points) to path data `d`, assuming we're already at arr[0].
+// Curves pass through the midpoints between points, which rounds every point off. That's what makes
+// a line smooth, but at a sharp turn (the bottom of an R's stem, the corner of an L) it cut the corner:
+// once a finished stroke drops its extra points, a long straight stem that turns back came out a
+// quarter shorter. So sharp turns (over 60 degrees) go all the way into the corner.
+const SHARP_TURN = Math.cos(60 * Math.PI / 180);
 function smoothThrough(arr) {
   let d = '';
   for (let i = 1; i < arr.length - 1; i++) {
-    const mx = (arr[i][0] + arr[i + 1][0]) / 2, my = (arr[i][1] + arr[i + 1][1]) / 2;
-    d += ` Q${arr[i][0].toFixed(1)},${arr[i][1].toFixed(1)} ${mx.toFixed(1)},${my.toFixed(1)}`;
+    const p = arr[i - 1], c = arr[i], n = arr[i + 1];
+    const ax = c[0] - p[0], ay = c[1] - p[1], bx = n[0] - c[0], by = n[1] - c[1], la = Math.hypot(ax, ay), lb = Math.hypot(bx, by);
+    if (la && lb && (ax * bx + ay * by) / (la * lb) < SHARP_TURN) { d += ` L${c[0].toFixed(1)},${c[1].toFixed(1)}`; continue; }
+    const mx = (c[0] + n[0]) / 2, my = (c[1] + n[1]) / 2;
+    d += ` Q${c[0].toFixed(1)},${c[1].toFixed(1)} ${mx.toFixed(1)},${my.toFixed(1)}`;
   }
   const L = arr[arr.length - 1];
   return d + ` L${L[0].toFixed(1)},${L[1].toFixed(1)}`;
@@ -880,16 +906,18 @@ const PenInkSettings = PluginSettingTab && class extends PluginSettingTab {
     const el = this.containerEl, P = this.plugin.prefs;
     el.empty();
     const changed = () => { this.plugin.savePrefs(); this.plugin.refreshToolbars(); };
+    let field = null, btn = null;
+    const move = async () => {
+      const want = cleanFolder(field.getValue());
+      if (!want) { field.setValue(this.plugin.inkFolder()); return; }
+      if (btn) btn.setDisabled(true);
+      try { await this.plugin.changeFolder(want); } finally { if (btn) btn.setDisabled(false); field.setValue(this.plugin.inkFolder()); }
+    };
     new Setting(el).setName('Ink folder')
-      .setDesc('Where drawings are saved, as one .json file per note. Changing this doesn\'t move existing drawings: move the folder yourself.')
-      .addText(t => {
-        t.setPlaceholder(FOLDER).setValue(this.plugin.inkFolder());
-        // Apply when the field is left / Enter is pressed, not on every keystroke.
-        t.inputEl.addEventListener('change', () => {
-          if (cleanFolder(t.getValue())) this.plugin.changeFolder(t.getValue());
-          else t.setValue(this.plugin.inkFolder());
-        });
-      });
+      .setDesc('Where drawings are saved, as one .json file per note. Changing it moves your existing drawings there too.')
+      .addText(t => { field = t; t.setPlaceholder(FOLDER).setValue(this.plugin.inkFolder()); t.inputEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') move(); }); })
+      // Moving files is a real change: it happens on Move (or Enter), never just from leaving the field.
+      .addButton(b => { btn = b; b.setButtonText('Move').onClick(() => move()); });
     new Setting(el).setName('Draw with finger')
       .setDesc('One finger draws; two fingers scroll and zoom. On by default on phones. A pen always draws, and once you use one, fingers go back to scrolling until you tap Done.')
       .addToggle(t => t.setValue(this.plugin.fingerSetting()).onChange(v => { P.fingerDraws = v; changed(); }));
@@ -933,6 +961,8 @@ class PenInk extends Plugin {
     this.redoStack = [];
     this.saveFails = new Map();    // notePath -> failed attempts to read/write the ink file
     this.writing = new Map();      // notePath -> JSON being written right now
+    this.movingFolder = false;     // the ink folder is being moved (saves wait)
+    this.folderJob = null;         // the folder change in progress (one at a time)
     this.noteText = new Map();     // notePath -> its sections (key -> text) as last seen, to follow edits
     this.seenKeys = new Map();     // notePath -> keys rendered since launch (and not edited away since)
     this.hiddenNotice = null;      // { notice, at } of the last "ink is hidden" notice
@@ -940,7 +970,12 @@ class PenInk extends Plugin {
     this.editQueue = new Map();    // notePath -> the edit being followed (one at a time, in order)
     this.inkHidden = false;        // "Hide or show ink" (not saved)
     this.prefsTimer = null;
-    this.prefs = mergePrefs(await this.loadData());
+    const saved = await this.loadData();
+    this.prefs = mergePrefs(saved);
+    // Ink folder: one picked before stays. Otherwise a vault that already has drawings in the old
+    // default folder keeps using it, and a new one gets the new name. Settled once the vault is loaded.
+    this.folderChosen = !!(saved && typeof saved.folder === 'string' && cleanFolder(saved.folder));
+    this.app.workspace.onLayoutReady(() => this.settleFolder());
 
     if (PenInkSettings) this.addSettingTab(new PenInkSettings(this.app, this));
 
@@ -1043,6 +1078,8 @@ class PenInk extends Plugin {
     }));
 
     this.registerEvent(this.app.vault.on('rename', async (file, oldPath) => {
+      // An ink file moved into place (Sync delivers a moved note's ink this way): pick it up.
+      if (file instanceof TFile && file.path.endsWith('.json')) { this.onInkFileChanged(file); return; }
       if (!(file instanceof TFile) || !oldPath.endsWith('.md')) return;
       for (const m of [this.noteText, this.seenKeys, this.lostKeys, this.editQueue]) if (m.has(oldPath)) { m.set(file.path, m.get(oldPath)); m.delete(oldPath); }
       try {
@@ -1059,7 +1096,7 @@ class PenInk extends Plugin {
           // ink to it, then move the old file to the trash (recoverable), never delete it outright.
           const mine = parseInk(await this.app.vault.read(src)), other = parseInk(await this.app.vault.read(dest));
           if (!mine || !other) throw new Error('an ink file could not be read; nothing was changed');
-          for (const k of Object.keys(mine.sections)) other.sections[k] = [...(other.sections[k] || []), ...mine.sections[k]];
+          unionInk(other, mine);   // the same drawing can arrive twice (Sync): never double it
           const json = JSON.stringify(other);
           await this.app.vault.modify(dest, json);
           if (this.app.fileManager && this.app.fileManager.trashFile) await this.app.fileManager.trashFile(src);
@@ -1079,6 +1116,8 @@ class PenInk extends Plugin {
         const retarget = (a) => { if (a.type === 'batch') a.items.forEach(retarget); else if (a.path === oldPath) a.path = file.path; };
         for (const a of [...this.undoStack, ...this.redoStack]) retarget(a);
       } catch (e) { console.error('Pen Ink: could not move ink for renamed note', oldPath, e); }
+      // Draw the moved note afresh, so every paragraph is tied to its new name (whatever happened above).
+      this.rerenderNote(file.path);
     }));
 
     // A note was edited: move ink along with paragraphs that only changed a little.
@@ -1120,7 +1159,34 @@ class PenInk extends Plugin {
 
   // ----- ink storage -------------------------------------------------------
 
-  inkFolder() { return cleanFolder(this.prefs.folder) || FOLDER; }
+  inkFolder() {
+    if (!this.folderChosen && this.legacyHasInk() && !(this.app.vault.getAbstractFileByPath(FOLDER) instanceof TFolder)) return LEGACY_FOLDER;
+    return cleanFolder(this.prefs.folder) || FOLDER;
+  }
+
+  // An "Annotations" folder only counts as Pen Ink's if it holds ink files (.json): plenty of people
+  // have a folder by that name for their own notes.
+  legacyHasInk() {
+    const f = this.app.vault.getAbstractFileByPath(LEGACY_FOLDER);
+    if (!(f instanceof TFolder)) return false;
+    const walk = (folder) => (folder.children || []).some(c => (c instanceof TFile && c.extension === 'json') || (c instanceof TFolder && walk(c)));
+    return walk(f);
+  }
+
+  // Remember the folder for good once there's a reason: the vault has Pen Ink's old folder (adopt it),
+  // or Pen Ink is about to save (`force`). Not before: on a new device Sync may still be bringing the
+  // old folder over, and picking the new name too early would split the drawings in two places.
+  settleFolder(force = false) {
+    if (this.folderChosen) return;
+    const f = this.inkFolder();
+    if (f !== LEGACY_FOLDER && !force) return;
+    // Anything read from the other folder before the vault finished loading: read it again. Not when
+    // a save forced this: then there's new ink in memory, and the save merges it with what's on disk.
+    if (!force && f !== (cleanFolder(this.prefs.folder) || FOLDER)) { this.cache.clear(); this.lastWritten.clear(); }
+    this.prefs.folder = f;
+    this.folderChosen = true;
+    this.savePrefs();
+  }
 
   // Hide every drawing (a class on each window's page; styles.css does the hiding) or show them again.
   setInkHidden(hidden) {
@@ -1344,8 +1410,10 @@ class PenInk extends Plugin {
   }
 
   async writeInk(notePath) {
+    if (this.movingFolder) { this.saveInk(notePath); return; }   // the ink folder is moving: save right after
     window.clearTimeout(this.saveTimers.get(notePath));
     this.saveTimers.delete(notePath);
+    if (!this.folderChosen) this.settleFolder(true);
     const d = this.inkData(notePath); if (!d) return;
     const f = this.dataPath(notePath);
     try {
@@ -1452,6 +1520,17 @@ class PenInk extends Plugin {
     this.afterHistory();
   }
 
+  // Rebuild reading view for a note: new paragraph layers, tied to the note's current name.
+  rerenderNote(notePath) {
+    this.app.workspace.iterateAllLeaves(leaf => {
+      const v = leaf.view;
+      if (!(v instanceof MarkdownView && v.file && v.file.path === notePath && v.getMode && v.getMode() === 'preview' && v.previewMode && v.previewMode.rerender)) return;
+      const st = this.sessions.get(v);
+      if (st && (st.stroke || st.shape || st.lasso || st.moving || st.eraserId != null)) return;   // mid-stroke: marking up again redraws it
+      v.previewMode.rerender(true);
+    });
+  }
+
   redraw(notePath, key) {
     for (const el of activeDocument.querySelectorAll('[data-pa-key]')) {
       if (el.dataset.paPath === notePath && (!key || el.dataset.paKey === key) && el.paChild) el.paChild.draw();
@@ -1468,20 +1547,73 @@ class PenInk extends Plugin {
   }
 
   // The ink folder setting changed: save anything pending to the old place, then reload.
-  async changeFolder(name) {
-    const next = cleanFolder(name) || FOLDER;
-    if (next === this.inkFolder()) return;
+  // Use another ink folder, moving the drawings there. One change at a time; the folder only switches
+  // once every drawing made it (otherwise ink would seem to vanish). Returns true if it switched.
+  changeFolder(name) {
+    const run = () => this.moveInkFolder(name);
+    this.folderJob = (this.folderJob || Promise.resolve()).then(run, run);
+    return this.folderJob;
+  }
+
+  async moveInkFolder(name) {
+    const next = cleanFolder(name) || FOLDER, prev = this.inkFolder();
+    if (next === prev) return true;
     for (const notePath of [...this.saveTimers.keys()]) await this.writeInk(notePath);
+    this.movingFolder = true;   // saves wait until the drawings are in their new place
+    let ok = false;
+    try { ok = await this.moveDrawings(prev, next); } finally { this.movingFolder = false; }
+    if (!ok) return false;
     this.prefs.folder = next;
+    this.folderChosen = true;
     this.savePrefs();
-    this.cache.clear();
-    this.lastWritten.clear();
-    this.undoStack.length = 0; this.redoStack.length = 0;
-    this.clearSelection();
-    for (const el of activeDocument.querySelectorAll('[data-pa-key]')) {
-      if (el.paChild) this.loadInk(el.dataset.paPath).then(() => el.paChild.draw());
-    }
+    // Loaded drawings stay as they are: the files only moved. Saves held during the move go out now.
+    for (const notePath of [...this.saveTimers.keys()]) this.saveInk(notePath);
     this.refreshToolbars();
+    return true;
+  }
+
+  // Another device changed the ink folder (its settings synced here): follow it.
+  async onExternalSettingsChange() {
+    const saved = await this.loadData(), f = saved && cleanFolder(saved.folder);
+    if (!f || f === this.inkFolder()) return;
+    this.prefs.folder = f;
+    this.folderChosen = true;
+    for (const notePath of [...this.saveTimers.keys()]) this.saveInk(notePath);
+  }
+
+  // Move every drawing (.json) from one ink folder to another, keeping the note folders inside. Only
+  // Pen Ink's files move, never anything else kept there. A drawing that already has a file in the new
+  // folder is merged into it (nothing doubled, nothing lost). Returns false if something couldn't move.
+  async moveDrawings(prev, next) {
+    const v = this.app.vault, from = v.getAbstractFileByPath(prev);
+    if (!(from instanceof TFolder)) return true;   // nothing saved yet
+    if (next.startsWith(prev + '/') || prev.startsWith(next + '/')) {
+      new Notice('Pen Ink: pick a folder that isn\'t inside the old one (or the other way around). Nothing was moved.', 10000);
+      return false;
+    }
+    const inks = [], others = [];
+    const walk = (f) => { for (const c of f.children || []) { if (c instanceof TFolder) walk(c); else if (c instanceof TFile && c.extension === 'json') inks.push(c); else others.push(c); } };
+    walk(from);
+    try {
+      if (!v.getAbstractFileByPath(next) && !others.length) {
+        await this.ensureFolder(next);   // its parent folders
+        await v.rename(from, next);      // only drawings inside: move the folder in one go
+        return true;
+      }
+      for (const f of inks) {
+        const to = next + f.path.slice(prev.length), there = this.inkFile(to);
+        if (!there) { await this.ensureFolder(to); await v.rename(f, to); continue; }
+        const mine = parseInk(await v.read(f)), theirs = parseInk(await v.read(there));
+        if (!mine || !theirs) throw new Error(`"${f.path}" or "${to}" isn't a readable drawing right now`);
+        if (unionInk(theirs, mine)) await v.modify(there, JSON.stringify(theirs));
+        if (this.app.fileManager && this.app.fileManager.trashFile) await this.app.fileManager.trashFile(f);   // recoverable, never deleted outright
+      }
+      return true;
+    } catch (e) {
+      console.error('Pen Ink: could not move the ink folder', e);
+      new Notice(`Pen Ink: not every drawing could move to "${next}", so the ink folder stays "${prev}". Try again to move the rest. (${e && e.message ? e.message : e})`, 12000);
+      return false;
+    }
   }
 
   savePrefs() {
@@ -1522,6 +1654,11 @@ class PenInk extends Plugin {
     }
     if (this.sessions.has(view)) return;
     if (this.inkHidden) this.setInkHidden(false);   // you can't mark up ink you can't see
+    // Paragraphs still tied to the note's old name (it was moved, e.g. on another device): ink there
+    // would show but couldn't be erased or selected. Draw the note afresh first.
+    const stale = view.file && [...view.contentEl.querySelectorAll('[data-pa-path]')].some(el =>
+      !el.closest('.internal-embed, .markdown-embed') && el.dataset.paPath !== view.file.path);
+    if (stale && view.previewMode && view.previewMode.rerender) view.previewMode.rerender(true);
     const P = this.prefs;
     const root = view.contentEl;
     const st = { view, root, stroke: null, eraserId: null, lastErase: null, lastPenTime: 0, penDownAt: 0, tap: null, lasso: null, moving: null, hold: null, laserId: null, laserPts: [], laserDot: null, laserSeen: 0, laserRaf: 0, zoom: { s: 1, tx: 0, ty: 0 }, pinch: null };
