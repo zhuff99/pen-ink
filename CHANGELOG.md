@@ -2,6 +2,12 @@
 
 Newest first. Updates arrive through **Settings → Community plugins → Check for updates**.
 
+## 1.18.2
+
+- While you drag the toolbar across the note, its color card and favorites now switch to the open side as it moves,
+  instead of being carried off screen until you let go. Thanks to [@ilovingjny](https://github.com/ilovingjny) for
+  spotting this and contributing the fix ([#2](https://github.com/zhuff99/pen-ink/pull/2)).
+
 ## 1.18.1
 
 - The Pencil draws over links again. On an iPad, pressing on a link could start dragging the link instead of drawing,

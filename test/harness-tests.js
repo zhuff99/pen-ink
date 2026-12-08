@@ -1841,6 +1841,30 @@
       plugin.undoLast(); plugin.undoLast(); plugin.prefs.smoothing = 30;
     }
 
+    {
+      // Dragging the toolbar across the note: the favorites and the options card cross over with
+      // it while it moves, not only after it lands (they used to be carried off screen).
+      const grip = bar().querySelector('.pa-grip'), fav = bar().querySelector('.pa-favpop'), card = bar().querySelector('.pa-panel');
+      const savedPos = plugin.prefs.barPos;
+      // Start from a known place: the left edge (which side the cards open on follows the saved
+      // position, not where the grip happens to be on screen).
+      plugin.prefs.barPos = { x: 0, y: 0 }; plugin.sessions.get(view).toolbar.place(); await sleep(30);
+      const g = grip.getBoundingClientRect(), gy = g.top + g.height / 2, gx = g.left + g.width / 2;
+      const ev = (type, x) => grip.dispatchEvent(new PointerEvent(type, { pointerType: 'pen', pointerId: 9, clientX: x, clientY: gy, bubbles: true, cancelable: true, buttons: type === 'pointerup' ? 0 : 1 }));
+      const toLeft = false, far = window.innerWidth - 20;
+      const favLeftBefore = fav.classList.contains('is-left'), cardLeftBefore = card.classList.contains('is-left');
+      ev('pointerdown', gx);
+      ev('pointermove', gx + (toLeft ? -20 : 20));
+      ev('pointermove', far);
+      const favMid = fav.classList.contains('is-left'), cardMid = card.classList.contains('is-left');
+      ev('pointerup', far);
+      check('dragging the toolbar across: the favorites and options card switch sides during the drag',
+        favMid !== favLeftBefore && cardMid !== cardLeftBefore, { favLeftBefore, favMid, cardLeftBefore, cardMid });
+      plugin.prefs.barPos = savedPos;
+      plugin.sessions.get(view).toolbar.place();
+      await sleep(30);
+    }
+
     // 11. Done removes the toolbar.
     bar().querySelector('[aria-label="Done"]').dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
     check('done closes annotation mode', !bar() && !plugin.sessions.has(view));

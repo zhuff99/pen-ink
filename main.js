@@ -3143,6 +3143,14 @@ class PenInk extends Plugin {
       const C = st.chrome;
       return { left: r.left, top: r.top + C.top, width: r.width, height: Math.max(120, r.height - C.top - C.bottom) };
     };
+    // The favorites and the options card open toward the side with room: below/above a row,
+    // beside a column. Also while the toolbar is being dragged, so they cross over with it.
+    const pointSides = (pos) => {
+      favPop.classList.toggle('is-up', pos.y > 0.5);
+      favPop.classList.toggle('is-left', pos.x > 0.5);
+      panel.classList.toggle('is-up', pos.y > 0.5);
+      panel.classList.toggle('is-left', pos.x < 0.5);
+    };
     const place = () => {
       if (!bar.isConnected) return;
       const r = area(!drag);
@@ -3152,7 +3160,7 @@ class PenInk extends Plugin {
       // Too long for the screen? First fold the favorites into one star button, then make the buttons
       // a little smaller. Only if it still doesn't fit, wrap onto a 2nd column / row. Phones always
       // get the folded, smaller bar: the full one fits but covers most of the screen.
-      if (drag) return placeAt(bar, Math.round(r.left + M + P.barPos.x * Math.max(0, r.width - bar.offsetWidth - 2 * M)), Math.round(r.top + M + P.barPos.y * Math.max(0, r.height - bar.offsetHeight - 2 * M)));   // mid-drag: just move it
+      if (drag) { pointSides(P.barPos || homeOf()); return placeAt(bar, Math.round(r.left + M + P.barPos.x * Math.max(0, r.width - bar.offsetWidth - 2 * M)), Math.round(r.top + M + P.barPos.y * Math.max(0, r.height - bar.offsetHeight - 2 * M))); }   // mid-drag: move it, cards follow
       css(row, { maxHeight: '', maxWidth: '' });
       row.classList.add('pa-measuring');   // one line, to measure its full length
       const length = () => (V ? row.scrollHeight : row.scrollWidth);
@@ -3168,15 +3176,10 @@ class PenInk extends Plugin {
       if (length() > rowMax) bar.classList.add('is-compact');
       row.classList.remove('pa-measuring');
       css(row, V ? { maxHeight: Math.max(200, rowMax) + 'px', maxWidth: '' } : { maxWidth: Math.max(200, rowMax) + 'px', maxHeight: '' });
-      const at = P.barPos || homeOf();   // pop the favorites out toward the open side
-      favPop.classList.toggle('is-up', at.y > 0.5);
-      favPop.classList.toggle('is-left', at.x > 0.5);
       const maxX = Math.max(0, r.width - bar.offsetWidth - 2 * M), maxY = Math.max(0, r.height - bar.offsetHeight - 2 * M);
       const pos = P.barPos || homeOf();
       placeAt(bar, Math.round(r.left + M + pos.x * maxX), Math.round(r.top + M + pos.y * maxY));
-      // Open the card on whichever side has room: below/above a row, beside a column.
-      panel.classList.toggle('is-up', pos.y > 0.5);
-      panel.classList.toggle('is-left', pos.x < 0.5);
+      pointSides(pos);
       const maxW = V ? r.width - bar.offsetWidth - 3 * M : r.width - 2 * M;
       const maxH = V ? r.height - 2 * M : r.height - bar.offsetHeight - 3 * M;
       css(panel, { maxWidth: Math.max(200, maxW) + 'px', maxHeight: Math.max(160, maxH) + 'px' });
