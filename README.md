@@ -72,6 +72,9 @@ started before 1.18 keep their `Annotations` folder.)
 
 - Rename or move a note and its ink moves with it.
 - Ink is pinned to the paragraph you drew on, so it stays put when you scroll or when other parts of the note change.
+- Ink also remembers the words it was drawn on. On a narrower screen (a phone, Split View) where the lines wrap
+  differently, it's shown on the same words, and a highlight wraps with them. Your devices only work out where to show
+  it: the saved ink never changes. Notes out in the margin, and ink drawn before this, stay where they were drawn.
 - Edit a paragraph (fix a typo, add a sentence) and its ink stays with it. Rewrite it completely and the ink is
   hidden, never deleted: tap **Bring it back** on the notice, or run **Pen Ink: Bring back ink from rewritten paragraphs**.
 - Want the clean note back for a moment? **Pen Ink: Hide or show ink** hides every drawing without deleting

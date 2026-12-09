@@ -2,6 +2,16 @@
 
 Newest first. Updates arrive through **Settings → Community plugins → Check for updates**.
 
+## 1.19.0
+
+- **Ink stays on the words you drew it on**, even where the lines wrap differently. Highlight a phrase on your iPad
+  and open the note on your phone or in a narrower pane: the highlight is on the same words, split into one band per
+  line if they now wrap. Underlines, circles and notes written right next to the text follow it the same way. Ink
+  farther out in the margin stays where you put it, and ink you drew before this update shows as it always has.
+  Your ink's saved points never change, so devices don't rewrite each other's files. Thanks to
+  [@ilovingjny](https://github.com/ilovingjny) for reporting this ([#1](https://github.com/zhuff99/pen-ink/issues/1))
+  and contributing it ([#3](https://github.com/zhuff99/pen-ink/pull/3)).
+
 ## 1.18.2
 
 - While you drag the toolbar across the note, its color card and favorites now switch to the open side as it moves,
