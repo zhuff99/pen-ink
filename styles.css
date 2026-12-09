@@ -25,6 +25,7 @@
 @media screen {
   .theme-dark .pa-layer-hl { mix-blend-mode: lighten; }
   .theme-dark .pa-layer-hl path { stroke-opacity: 0.6; }   /* dark backgrounds swallow 40% ink */
+  .theme-dark .pa-layer-hl .pa-ink-range { fill-opacity: 0.6; }   /* the same, for a highlight shown on rewrapped text */
   .theme-dark .pa-layer-hl .pa-fill { opacity: 0.55; }     /* light shape fills: keep white text readable */
 }
 
@@ -32,9 +33,11 @@
 @media print {
   .pa-overlay { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .pa-toolbar, .pa-ui, .pa-selbox, .pa-lasso, .pa-laser, .pa-ring, .pa-halo { display: none; }
+  .pa-ink-range.is-selected { stroke: none; }
 }
 
 .pa-halo { stroke: var(--interactive-accent); stroke-opacity: 0.3; }
+.pa-ink-range.is-selected { stroke: var(--interactive-accent); stroke-width: 2; }
 
 .pa-annotating .markdown-preview-view a,
 .pa-annotating .markdown-preview-view img { -webkit-user-drag: none; }   /* a Pencil on a link draws, never drags it */

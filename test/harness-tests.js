@@ -1865,6 +1865,214 @@
       await sleep(30);
     }
 
+    // ===== ink follows its text: anchors (a, b), shown where the text is, never saved =====
+    {
+      const st0 = plugin.sessions.get(view);
+      if (st0) plugin.stop(view);
+      const savedBlocks = [...window.__pi.blocks], P = plugin.prefs;
+      const savedPrefs = { tool: P.tool, smoothing: P.smoothing, straight: P.hl.straight, eraser: { ...P.eraser } };
+      const dp = plugin.dataPath(NOTE), onDisk = () => JSON.parse(files.get(dp));
+      const boxOf = (node, i) => { const g = document.createRange(); g.setStart(node, i); g.setEnd(node, i + 1); return [...g.getClientRects()].find(b => b.width); };
+      const near = (a, b, tol) => Math.abs(a - b) <= tol;
+      const settle = () => sleep(120);   // ResizeObserver redraws
+      // Undo only what the gesture since `n` recorded (if a check fails, nothing else gets undone).
+      const mark = () => plugin.undoStack.length, undoSince = (n) => { while (plugin.undoStack.length > n) plugin.undoLast(NOTE); };
+      P.smoothing = 0; P.hl.straight = false;
+      await window.__pi.edit([...savedBlocks.slice(0, 4),
+        '- First item. This sentence is long on purpose so that it wraps onto several lines when the column gets narrow, like on a phone.<br><small><code>ref: 101</code></small>\n' +
+        '- Second item, also long enough to wrap onto more lines on a narrow screen than on a wide one, pushing the next item down.<br><small><code>ref: 102</code></small>\n' +
+        '- Third item: a contract against mandatory law is void<br><small><code>ref: 103</code></small>',
+        'Ownership of land extends above and below its surface within the limits of a legitimate interest, and a waiver of the exclusive right to use it binds only the parties to that waiver.',
+        ...savedBlocks.slice(4)]);
+      await plugin.start(view);
+      const st = plugin.sessions.get(view);
+      const list = sections().find(el => el.textContent.includes('Third item'));
+      list.style.maxWidth = '700px'; list.scrollIntoView({ block: 'center' });
+      await settle();
+      const key = list.dataset.paKey, target = list.querySelectorAll('li')[2].firstChild, word = target.data.indexOf('mandatory');
+      const g0 = boxOf(target, word), g1 = boxOf(target, word + 8), gy = (g0.top + g0.bottom) / 2;
+      P.tool = 'pen'; plugin.refreshToolbars();
+      drawPts([[g0.left + 1, gy], [(g0.left + g1.right) / 2, gy], [g1.right - 1, gy]]);
+      const pen = lastStroke(list);
+      check('anchors: a new stroke remembers the character under its left end',
+        pen && pen.a && pen.a.q.startsWith('mandator') && !pen.b && near(pen.a.y, (g0.top - frameOf_(list).top), 1), pen && pen.a);
+      await plugin.writeInk(NOTE);
+      check('anchors: they are saved with the stroke, its points untouched', JSON.stringify(onDisk().sections[key].at(-1)) === JSON.stringify(pen));
+      const storedPts = JSON.stringify(pen.pts), fileBefore = files.get(dp);
+      const shownInk = () => [...list.paChild.inkLayer.querySelectorAll('path')].at(-1).getBoundingClientRect();
+      const s0 = shownInk();
+      list.style.maxWidth = '320px';   // a phone-width column: the items above wrap onto more lines
+      await settle();
+      const n0 = boxOf(target, word), s1 = shownInk();
+      check('anchors: narrowing the list moves the text down a lot (the original report)', n0.top - g0.top > 40, n0.top - g0.top);
+      check('anchors: …and the ink is shown on its text, not on the item above',
+        near((s1.top + s1.bottom) / 2, (n0.top + n0.bottom) / 2, 4) && near(s1.left, n0.left, 4), { ink: [s1.left, s1.top, s1.bottom], text: [n0.left, n0.top, n0.bottom] });
+      check('anchors: showing it there changes nothing in memory or on disk (no save, no ping-pong between devices)',
+        JSON.stringify(pen.pts) === storedPts && !plugin.saveTimers.has(NOTE) && files.get(dp) === fileBefore);
+      // Select finds it where it's shown, and the selection box goes around it there.
+      P.tool = 'lasso'; plugin.refreshToolbars();
+      const cx = (s1.left + s1.right) / 2, cy = (s1.top + s1.bottom) / 2, R = (s1.right - s1.left) / 2 + 12;
+      drawPts(Array.from({ length: 25 }, (_, i) => [cx + R * Math.cos(i / 24 * 2 * Math.PI), cy + 14 * Math.sin(i / 24 * 2 * Math.PI)]));
+      const box = plugin.selectionRect(st);
+      check('anchors: Select picks the ink where it is shown', plugin.selected.has(pen) && plugin.selected.size === 1, plugin.selected.size);
+      check('anchors: …and its box surrounds it there', box && box.left <= s1.left && box.right >= s1.right && box.top <= s1.top && box.bottom >= s1.bottom, { box, ink: [s1.left, s1.top, s1.right, s1.bottom] });
+      // Dragging it moves it from where it's shown; it keeps following its character.
+      let n = mark();
+      drawPts([[cx, cy], [cx + 6, cy + 3], [cx + 12, cy + 6]]);
+      await sleep(30);
+      const s2 = shownInk();
+      check('anchors: a dragged stroke moves from where it is shown and keeps its anchor',
+        near(s2.left - s1.left, 12, 1.5) && near(s2.top - s1.top, 6, 1.5) && !!pen.a?.q.startsWith('mandator'), [s2.left - s1.left, s2.top - s1.top]);
+      undoSince(n);
+      plugin.clearSelection();
+      // The eraser erases it where it's shown.
+      P.eraser.mode = 'stroke'; P.eraser.only = 'all'; P.tool = 'eraser'; plugin.refreshToolbars();
+      n = mark();
+      drawPts([[cx - 3, cy], [cx + 3, cy]]);
+      check('anchors: the eraser erases the ink where it is shown', !plugin.strokesFor(NOTE, key).includes(pen));
+      undoSince(n);
+      P.eraser.mode = 'partial';
+      n = mark();
+      drawPts([[cx - 2, cy - 20], [cx - 2, cy + 20]]);
+      const pieces = plugin.strokesFor(NOTE, key).slice(-2);
+      check('anchors: a partial erase cuts it where it is shown, and the pieces keep following the text',
+        !plugin.strokesFor(NOTE, key).includes(pen) && pieces.length === 2 && pieces.every(p => p.a && p.a.o === pen.a?.o && !p.b));
+      undoSince(n);
+      list.style.maxWidth = '700px';
+      await settle();
+      const s3 = shownInk();
+      check('anchors: back at the width it was drawn at, it is exactly where it was drawn', near(s3.left, s0.left, 0.5) && near(s3.top, s0.top, 0.5), [s3.left - s0.left, s3.top - s0.top]);
+      // Ink saved before anchors (or by an older version) is shown where it's stored, as before.
+      const legacy = { kind: 'pen', color: '#1e1e1e', width: 2, opacity: 1, pts: JSON.parse(storedPts) };
+      plugin.inkData(NOTE).sections[key].push(legacy);
+      list.style.maxWidth = '320px';
+      await settle();
+      const lg = [...list.paChild.inkLayer.querySelectorAll('path')].at(-1).getBoundingClientRect();
+      check('anchors: ink without them is shown where it is stored, as before', near(lg.top, s0.top, 0.5) && lg.bottom < boxOf(target, word).top - 20, [lg.top - s0.top]);
+      plugin.inkData(NOTE).sections[key].pop();
+      list.style.maxWidth = '700px';
+      await settle();
+
+      // A highlighter also remembers its last character. Where its characters wrap differently,
+      // the same characters are highlighted, line by line.
+      const para = sections().find(el => el.textContent.includes('Ownership of land'));
+      para.style.maxWidth = '900px'; para.scrollIntoView({ block: 'center' });
+      await settle();
+      const pkey = para.dataset.paKey, node = para.querySelector('p').firstChild;
+      const from = node.data.indexOf('land'), to = node.data.indexOf('surface') + 6;   // "land … surface"
+      const f0 = boxOf(node, from), f1 = boxOf(node, to), hy = (f0.top + f0.bottom) / 2;
+      check('anchors: (the phrase starts on one line)', near(f0.top, f1.top, 1));
+      P.tool = 'hl'; plugin.refreshToolbars();
+      drawPts([[f0.left - 1, hy + 2], [(f0.left + f1.right) / 2, hy - 1], [f1.right + 1, hy + 1]]);
+      const hl = lastStroke(para), storedHl = JSON.stringify(hl);
+      check('anchors: a highlighter stroke remembers its first and last characters',
+        hl.a && hl.b && node.data.slice(hl.a.o).startsWith('land') && node.data.slice(hl.b.o).startsWith('e within'), { a: hl.a, b: hl.b });
+      const bands = () => [...para.paChild.hlLayer.querySelectorAll('.pa-ink-range')].map(r => r.getBoundingClientRect());
+      check('anchors: where the text lies as it was drawn, the hand-drawn stroke is shown', bands().length === 0 && para.paChild.hlLayer.querySelectorAll('path').length > 0);
+      para.style.maxWidth = '240px';
+      await settle();
+      const want = document.createRange(); want.setStart(node, from); want.setEnd(node, to + 1);
+      const wantRects = [...want.getClientRects()].filter(r => r.width), got = bands();
+      check('anchors: on a narrow screen the same characters are highlighted, line by line',
+        got.length >= 2 && got.length === wantRects.length &&
+        got.every((r, i) => near(r.left, wantRects[i].left, 1.5) && near(r.right, wantRects[i].right, 1.5) &&
+          near((r.top + r.bottom) / 2, (wantRects[i].top + wantRects[i].bottom) / 2, 1.5) && r.height <= wantRects[i].height + 0.5),
+        { got: got.map(r => [r.left, r.top, r.right]), want: wantRects.map(r => [r.left, r.top, r.right]) });
+      check('anchors: …without changing the stored stroke', JSON.stringify(hl) === storedHl);
+      const last = got.at(-1) || wantRects.at(-1), ly = (last.top + last.bottom) / 2;
+      P.tool = 'lasso'; plugin.refreshToolbars();
+      drawPts([[last.left + 2, ly - 12], [last.left + 6, ly + 12]]);
+      check('anchors: Select picks a highlight by the lines it is shown on', plugin.selected.has(hl));
+      const hbox = plugin.selectionRect(st);
+      check('anchors: …and its box surrounds every line', hbox && got.every(r => hbox.left <= r.left && hbox.right >= r.right && hbox.top <= r.top && hbox.bottom >= r.bottom));
+      plugin.clearSelection();
+      P.tool = 'eraser'; plugin.refreshToolbars();
+      n = mark();
+      drawPts([[last.left + 2, ly], [last.left + 6, ly]]);
+      check('anchors: touching any of its lines with the eraser erases the highlight', !plugin.strokesFor(NOTE, pkey).includes(hl));
+      undoSince(n);
+      para.style.maxWidth = '900px';
+      await settle();
+      check('anchors: back at the drawing width the hand-drawn highlight is shown again', bands().length === 0 && plugin.strokesFor(NOTE, pkey).includes(hl));
+
+      // Which characters: the stroke's own line, not a reference line just above it, and only
+      // characters the stroke covers at least half of.
+      list.scrollIntoView({ block: 'center' });
+      await settle();
+      const item2 = list.querySelectorAll('li')[1].firstChild, b0 = boxOf(item2, 0), b8 = boxOf(item2, 8), by = (b0.top + b0.bottom) / 2;
+      P.tool = 'hl'; plugin.refreshToolbars();
+      drawPts([[b0.left - 24, by + 3], [(b0.left + b8.right) / 2, by], [b8.right, by + 1]]);   // starts out in the bullet margin
+      const m = lastStroke(list);
+      check('anchors: a highlight that starts in the margin anchors to its own line, not the reference line above',
+        m.a && m.a.q.startsWith('Second') && m.b && m.b.q.startsWith(item2.data[8]), { a: m.a, b: m.b });
+      plugin.undoLast(NOTE);
+      const c0 = boxOf(item2, 0), c9 = boxOf(item2, 9);
+      const ps = c0.right - c0.width * 0.4, pe = c9.left + c9.width * 0.4;
+      drawPts([[ps, by], [(ps + pe) / 2, by], [pe, by]]);
+      const half = lastStroke(list);
+      check('anchors: an end takes a character only if the stroke covers at least half of it',
+        half.a && half.a.q.startsWith(item2.data.slice(1, 7)) && half.b && half.b.q.startsWith(item2.data.slice(8, 12)), { a: half.a, b: half.b });
+      plugin.undoLast(NOTE);
+
+      // A note in the margin, away from the text, is not anchored: it stays where it was written
+      // (anchored to the nearest character, it could follow it onto the text on a narrow screen).
+      list.style.maxWidth = '700px'; list.scrollIntoView({ block: 'center' });
+      await settle();
+      P.tool = 'pen'; plugin.refreshToolbars();
+      const lr = list.getBoundingClientRect(), my = (g0.top + g0.bottom) / 2, mx = lr.right + 70;
+      drawPts([[mx, my], [mx + 20, my], [mx + 40, my]]);   // flat: x is stored as a fraction of the width, so a curve's peak would change with it
+      const note = lastStroke(list);
+      check('anchors: a note in the margin, away from the text, isn\'t anchored', note && !note.a && !note.b, note && note.a);
+      const noteAt = () => [...list.paChild.inkLayer.querySelectorAll('path')].at(-1).getBoundingClientRect();
+      const m0 = noteAt(), t0 = list.getBoundingClientRect().top;   // relative to the list: the page may scroll a little
+      list.style.maxWidth = '320px';
+      await settle();
+      const m1 = noteAt(), lr1 = list.getBoundingClientRect();
+      check('anchors: …and narrowing the list doesn\'t move it onto the text', near(m1.top - lr1.top, m0.top - t0, 0.5) && m1.left - lr1.left > lr1.width * 0.5, [m1.top - lr1.top - (m0.top - t0)]);
+      // Moving it and undoing that leaves no empty ("a": null) fields in the ink file.
+      list.style.maxWidth = '700px';
+      await settle();
+      const nb = noteAt(), ncx = (nb.left + nb.right) / 2, ncy = (nb.top + nb.bottom) / 2;
+      P.tool = 'lasso'; plugin.refreshToolbars();
+      drawPts(Array.from({ length: 25 }, (_, i) => [ncx + 40 * Math.cos(i / 24 * 2 * Math.PI), ncy + 22 * Math.sin(i / 24 * 2 * Math.PI)]));
+      n = mark();
+      drawPts([[ncx, ncy], [ncx + 8, ncy + 4], [ncx + 16, ncy + 8]]);
+      undoSince(n);
+      plugin.clearSelection();
+      await plugin.writeInk(NOTE);
+      check('anchors: moving a stroke and undoing it leaves no empty fields in the file', !/"(a|b|rot)":null/.test(files.get(dp)) && !('a' in note), files.get(dp).match(/"(a|b|rot)":null/));
+      plugin.strokesFor(NOTE, key).splice(plugin.strokesFor(NOTE, key).indexOf(note), 1);
+      plugin.forgetHistory(NOTE);
+
+      // Sync: another device's anchored ink and ours both survive the merge, anchors and all.
+      await plugin.writeInk(NOTE);
+      drawPts([[g0.left + 1, gy - 2], [g1.right - 1, gy - 2]]);
+      const mine = lastStroke(list);
+      const theirs = { kind: 'hl', color: '#91c7ff', width: 14, opacity: 0.4, pts: [[0.05, 30], [0.3, 30]], a: { o: 2, q: 'rst item', x: 0.06, y: 20 }, b: { o: 9, q: '. This s', x: 0.2, y: 20 } };
+      const other = onDisk(); (other.sections[key] = other.sections[key] || []).push(theirs);
+      files.set(dp, JSON.stringify(other));
+      await plugin.writeInk(NOTE);
+      const merged = onDisk().sections[key].map(x => JSON.stringify(x));
+      check('anchors: a Sync merge keeps both devices\' strokes with their anchors',
+        merged.includes(JSON.stringify(theirs)) && merged.includes(JSON.stringify(mine)) && mine.a &&
+        plugin.strokesFor(NOTE, key).some(x => JSON.stringify(x) === JSON.stringify(theirs)));
+      for (const s of plugin.strokesFor(NOTE, key).filter(x => x === mine || JSON.stringify(x) === JSON.stringify(theirs))) {
+        plugin.strokesFor(NOTE, key).splice(plugin.strokesFor(NOTE, key).indexOf(s), 1);
+      }
+      plugin.forgetHistory(NOTE);
+      await plugin.writeInk(NOTE);
+
+      // Put the note back the way the other checks expect it.
+      list.style.maxWidth = ''; para.style.maxWidth = '';
+      for (const k of [key, pkey]) delete plugin.inkData(NOTE).sections[k];
+      await plugin.writeInk(NOTE);
+      plugin.stop(view);
+      await window.__pi.edit(savedBlocks);
+      Object.assign(P, { tool: savedPrefs.tool, smoothing: savedPrefs.smoothing }); P.hl.straight = savedPrefs.straight; Object.assign(P.eraser, savedPrefs.eraser);
+      await plugin.start(view);
+      await sleep(30);
+    }
+
     // 11. Done removes the toolbar.
     bar().querySelector('[aria-label="Done"]').dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
     check('done closes annotation mode', !bar() && !plugin.sessions.has(view));

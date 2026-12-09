@@ -797,6 +797,174 @@ function frameOf(el) {
   return { left: r.left, top: r.top, width, s: (r.width / width) || 1 };
 }
 
+// ---------------------------------------------------------------------------
+// Ink follows its text across devices
+// ---------------------------------------------------------------------------
+// Ink is stored per section as "fraction of the width, px down from the section's top". A Markdown
+// list is one section: on a narrower screen the items above wrap onto more lines, the text moves
+// down, and the ink stayed behind (on the item above). So a new stroke also remembers its text:
+//   a: the character under its left end, as { o: offset in the section's rendered text,
+//      q: the next 8 characters there (to find it again after an edit), x: that glyph's left as a
+//      fraction of the width, y: its top in px }, at the moment the stroke was drawn.
+//   b: the same for the right end (highlighter strokes only).
+// Each device works out where those characters are now and shows the stroke there. The shift is
+// never saved: stored points never change, so devices don't rewrite each other's ink files, and
+// ink without `a` (older ink, or older versions of Pen Ink reading this ink) is shown as before.
+const graphemes = typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function' ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }) : null;
+const BLANK = /^[\s\u200b-\u200f\u2060\u2066-\u2069\ufeff]*$/;   // spaces and invisible characters (zero-width, direction marks)
+const SIDE_TEXT = 'small, code, pre';   // reference runs under the body text: a highlighter skips them
+// Only ink drawn on or right next to text follows it. Ink farther away (notes in the margin, an
+// arrow coming in from the side) keeps its place as before: anchored to the nearest character, it
+// would follow that character to another line on a narrower screen and could land on the text.
+const ANCHOR_REACH = 32;   // px from the stroke's end to its character (or 1.5 lines, if more)
+
+// The section's rendered text, as its text nodes and their joined string. Pen Ink's own layers,
+// buttons, embeds and nested sections don't count.
+function sectionText(el) {
+  const walk = el.ownerDocument.createTreeWalker(el, 4), nodes = [];   // NodeFilter.SHOW_TEXT
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    const p = n.parentElement;
+    if (p.closest('[data-pa-key]') !== el || p.closest('svg, button, .internal-embed, .markdown-embed')) continue;
+    nodes.push(n);
+  }
+  return { nodes, text: nodes.map(n => n.data).join('') };
+}
+
+// The character nearest the left (or right) end of stroke `s`, halfway down the stroke, or null.
+function textAnchor(el, s, side = 'left') {
+  if (!graphemes || !el.isConnected || !s.pts || !s.pts.length) return null;
+  const f = frameOf(el), w = f.width;
+  if (!f.s || !el.getBoundingClientRect().width) return null;
+  const box = strokeBox(s, w), px = side === 'right' ? box[2] : box[0], py = (box[1] + box[3]) / 2;
+  const local = (r) => ({ left: (r.left - f.left) / f.s, right: (r.right - f.left) / f.s, top: (r.top - f.top) / f.s, bottom: (r.bottom - f.top) / f.s });
+  // A line above or below counts as 3x farther than the same distance along the line, so the
+  // stroke's own line wins over a reference line just above it.
+  const dist = (r) => Math.hypot(Math.max(r.left - px, 0, px - r.right), 3 * Math.max(r.top - py, 0, py - r.bottom));
+  const range = el.ownerDocument.createRange(), { nodes, text } = sectionText(el);
+  // A highlighter marks body text: reference runs (small, code) only when there is nothing else.
+  const skip = isHighlight(s) && nodes.some(n => !BLANK.test(n.data) && !n.parentElement.closest(SIDE_TEXT));
+  let best = null, bestD = Infinity, offset = 0;
+  for (const node of nodes) {
+    const base = offset;
+    offset += node.length;
+    if (BLANK.test(node.data) || (skip && node.parentElement.closest(SIDE_TEXT))) continue;
+    range.selectNodeContents(node);
+    if (![...range.getClientRects()].some(r => r.width > 0 && dist(local(r)) < bestD)) continue;   // nothing here can be nearer
+    for (const { segment, index } of graphemes.segment(node.data)) {
+      if (BLANK.test(segment)) continue;
+      range.setStart(node, index);
+      range.setEnd(node, index + segment.length);
+      for (const r0 of range.getClientRects()) {
+        if (!r0.width) continue;
+        // Like selecting text: an end takes a character only if the stroke covers at least half of it.
+        const r = local(r0), mid = (r.left + r.right) / 2, outside = side === 'right' ? mid > px : mid < px;
+        const d = dist(r) + (outside ? Math.max(4, r.right - r.left) : 0);
+        if (d < bestD) { bestD = d; best = { o: base + index, r }; }
+      }
+    }
+  }
+  if (!best || bestD > Math.max(ANCHOR_REACH, 1.5 * (best.r.bottom - best.r.top))) return null;
+  return { o: best.o, q: text.slice(best.o, best.o + 8), x: +(best.r.left / w).toFixed(4), y: +best.r.top.toFixed(1) };
+}
+
+// Where an anchor's character is in the section's text now: at its old offset if the text there is
+// unchanged, else where the same characters are, nearest to it (the note was edited). -1 if gone.
+function anchorOffset(T, a) {
+  if (!a || typeof a.o !== 'number' || typeof a.q !== 'string' || !a.q) return -1;
+  if (T.text.slice(a.o, a.o + a.q.length) === a.q) return a.o;
+  let found = -1;
+  for (let i = T.text.indexOf(a.q); i >= 0; i = T.text.indexOf(a.q, i + 1)) {
+    if (found < 0 || Math.abs(i - a.o) < Math.abs(found - a.o)) found = i;
+  }
+  return found;
+}
+
+// The client rectangle of the character at text offset `o`, or null.
+function glyphRect(el, T, o) {
+  let base = 0;
+  for (const node of T.nodes) {
+    if (o < base + node.length) {
+      const range = el.ownerDocument.createRange(), i = o - base;
+      range.setStart(node, i);
+      range.setEnd(node, Math.min(node.length, i + (/[\ud800-\udbff]/.test(node.data[i]) ? 2 : 1)));
+      return [...range.getClientRects()].find(b => b.width > 0) || null;
+    }
+    base += node.length;
+  }
+  return null;
+}
+
+// How far stroke `s` is shown from its stored place: where its `a` character is now, minus where it
+// was when drawn. null when it can't tell (draw it where it's stored). `cache` is shared by one redraw.
+function anchorShift(el, s, w, cache) {
+  if (!s.a || typeof s.a.x !== 'number' || typeof s.a.y !== 'number' || !el.isConnected || !el.getBoundingClientRect().width) return null;
+  const T = cache.text || (cache.text = sectionText(el));
+  const o = anchorOffset(T, s.a);
+  const r = o >= 0 && glyphRect(el, T, o);
+  if (!r) return null;
+  const F = cache.frame || (cache.frame = frameOf(el));
+  return [(r.left - F.left) / F.s - s.a.x * w, (r.top - F.top) / F.s - s.a.y];
+}
+
+// A highlighter stroke whose characters `a`..`b` don't lie as they did when it was drawn (the line
+// wraps differently here): the client rects of those characters, one per line. null otherwise.
+function highlightRange(el, s, w, cache) {
+  if (!s.a || !s.b || !isHighlight(s) || s.geom || !el.isConnected || typeof s.b.x !== 'number' || typeof s.b.y !== 'number') return null;
+  const T = cache.text || (cache.text = sectionText(el));
+  const start = anchorOffset(T, s.a), last = anchorOffset(T, s.b);
+  if (start < 0 || last < start || last - start > 2000) return null;
+  const F = cache.frame || (cache.frame = frameOf(el));
+  const moved = (a, o) => {
+    const r = glyphRect(el, T, o);
+    return !r || Math.abs((r.left - F.left) / F.s - a.x * w) > 1 || Math.abs((r.top - F.top) / F.s - a.y) > 1;
+  };
+  if (!moved(s.a, start) && !moved(s.b, last)) return null;   // as drawn: show the stroke itself
+  const end = last + (/[\ud800-\udbff]/.test(T.text[last]) ? 2 : 1);
+  const range = el.ownerDocument.createRange(), rects = [];
+  let offset = 0;
+  for (const node of T.nodes) {
+    const next = offset + node.length;
+    if (start < next && end > offset) {
+      range.setStart(node, Math.max(0, start - offset));
+      range.setEnd(node, Math.min(node.length, end - offset));
+      for (const r of range.getClientRects()) if (r.width && r.height) rects.push(r);
+    }
+    offset = next;
+    if (offset >= end) break;
+  }
+  return rects.length ? rects : null;
+}
+
+// How a section shows stroke `s` in this pane: { shift: [dx, dy] } or { boxes: [[l, t, r, b]...] }
+// (a highlight over its characters), in the section's ink coordinates. Two panes can differ.
+const NO_SHIFT = [0, 0];
+const shownAs = (el, s) => (el.paChild && el.paChild.shown.get(s)) || null;
+const shiftOf = (el, s) => { const d = shownAs(el, s); return (d && d.shift) || NO_SHIFT; };
+
+// A section's frame as stroke `s` sees it: moved by however far the stroke is shown moved.
+function frameFor(el, s) {
+  const f = frameOf(el), [dx, dy] = shiftOf(el, s);
+  return dx || dy ? { ...f, left: f.left + dx * f.s, top: f.top + dy * f.s } : f;
+}
+
+// The line bands of a highlight shown over its characters, in client coordinates, or null.
+function shownBoxes(el, s) {
+  const d = shownAs(el, s);
+  if (!d || !d.boxes) return null;
+  const f = frameOf(el);
+  return d.boxes.map(([l, t, r, b]) => [f.left + l * f.s, f.top + t * f.s, f.left + r * f.s, f.top + b * f.s]);
+}
+
+// Do stroke `s`'s anchor characters lie here exactly as they did when it was drawn?
+function asDrawn(el, s) {
+  const T = sectionText(el), F = frameOf(el), w = F.width;
+  const at = (a) => {
+    const o = anchorOffset(T, a), r = o >= 0 && glyphRect(el, T, o);
+    return !!r && Math.abs((r.left - F.left) / F.s - a.x * w) <= 1 && Math.abs((r.top - F.top) / F.s - a.y) <= 1;
+  };
+  return (!s.a || at(s.a)) && (!s.b || at(s.b));
+}
+
 // Put an absolutely positioned (visible) HTML element's top-left corner at viewport point (x, y).
 // It measures where left/top 0 actually lands and corrects for it, instead of guessing the
 // containing block. Guessing went wrong twice: the eraser ring ~1in too high (v1.4), and the
@@ -850,6 +1018,7 @@ function h(tag, cls, ...kids) {
 class SectionChild extends MarkdownRenderChild {
   constructor(el, plugin, notePath, key) {
     super(el); this.plugin = plugin; this.notePath = notePath; this.key = key; this.live = null;
+    this.shown = new WeakMap();   // stroke -> how this pane shows it (see shownAs); never saved
   }
   onload() {
     const el = this.containerEl;
@@ -889,17 +1058,51 @@ class SectionChild extends MarkdownRenderChild {
     if (fill) { show(this.hlLayer, true); this.hlLayer.appendChild(fill); }
   }
 
-  draw() {
+  // `moving`: strokes being dragged right now. They're drawn as strokes, moved with the drag.
+  draw(moving) {
     if (!this.inkLayer) return;
     unclipTable(this.containerEl);
-    const w = this.width(), selected = this.plugin.selected;
+    const el = this.containerEl, w = this.width(), selected = this.plugin.selected, cache = {};
     this.hlLayer.replaceChildren();
     this.inkLayer.replaceChildren();
     for (const s of this.plugin.strokesFor(this.notePath, this.key)) {
-      if (selected.has(s)) this.inkLayer.appendChild(makeHalo(s, w));
-      const fill = makeFill(s, w);
-      if (fill) this.hlLayer.appendChild(fill);
-      this.layerFor(s).appendChild(makePath(s, w));
+      const shift = s.a ? anchorShift(el, s, w, cache) : null;
+      const moved = shift && (Math.abs(shift[0]) >= 0.5 || Math.abs(shift[1]) >= 0.5) ? shift : null;
+      const rects = s.b && !(moving && moving.has(s)) ? highlightRange(el, s, w, cache) : null;
+      if (rects) {
+        // Its characters wrap differently here: highlight them, line by line, with a marker band
+        // through the middle of each line about as thick as the stroke.
+        const F = cache.frame || (cache.frame = frameOf(el)), boxes = [];
+        for (const r of rects) {
+          const lh = r.height / F.s, bh = Math.min(lh, Math.max(s.width || 0, lh * 0.55));
+          const x = (r.left - F.left) / F.s, y = (r.top - F.top) / F.s + (lh - bh) / 2, bw = r.width / F.s;
+          const box = activeDocument.createElementNS(SVGNS, 'rect');
+          box.setAttribute('x', x.toFixed(1)); box.setAttribute('y', y.toFixed(1));
+          box.setAttribute('width', bw.toFixed(1)); box.setAttribute('height', bh.toFixed(1));
+          box.setAttribute('fill', s.color);
+          box.setAttribute('fill-opacity', s.opacity != null ? s.opacity : HL_OPACITY);
+          box.classList.add('pa-ink-range');
+          if (selected.has(s)) box.classList.add('is-selected');
+          this.hlLayer.appendChild(box);
+          boxes.push([x, y, x + bw, y + bh]);
+        }
+        this.shown.set(s, { boxes, shift: moved });
+        continue;
+      }
+      if (moved) this.shown.set(s, { shift: moved }); else this.shown.delete(s);
+      const put = (layer, node) => {
+        if (!node) return;
+        if (moved) {
+          const g = activeDocument.createElementNS(SVGNS, 'g');
+          g.setAttribute('transform', `translate(${moved[0].toFixed(1)} ${moved[1].toFixed(1)})`);
+          g.appendChild(node);
+          node = g;
+        }
+        layer.appendChild(node);
+      };
+      if (selected.has(s)) put(this.inkLayer, makeHalo(s, w));
+      put(this.hlLayer, makeFill(s, w));
+      put(this.layerFor(s), makePath(s, w));
     }
     if (this.live) {
       this.layerFor(this.live.s).appendChild(this.live.path);
@@ -2028,6 +2231,7 @@ class PenInk extends Plugin {
       const d = this.inkData(path);
       if (!d) { if (el.paChild) el.paChild.draw(); return; }
       if (!d.sections[key]) d.sections[key] = [];
+      this.anchorInk(el, s);
       d.sections[key].push(s);
       this.record({ type: 'add', path, key, s });
       if (el.paChild) el.paChild.draw(); else this.redraw(path, key);
@@ -2397,12 +2601,22 @@ class PenInk extends Plugin {
     if (S.el.paChild) S.el.paChild.setLive(S.path, S.s, makeFill(S.s, w));
   }
 
+  // Remember which characters a new stroke is on (see textAnchor). Called before the stroke goes
+  // into the ink data, so its anchors are there from its first save and nothing adds them later.
+  anchorInk(el, s) {
+    const a = textAnchor(el, s);
+    if (a) s.a = a; else delete s.a;
+    const b = a && isHighlight(s) && !s.geom ? textAnchor(el, s, 'right') : null;
+    if (b && b.o >= a.o) s.b = b; else delete s.b;
+  }
+
   finishShape(st) {
     const S = st.shape; st.shape = null;
     if (S.el.paChild) S.el.paChild.setLive(null);
     if (!S.size || S.size < 6) { this.redraw(S.el.dataset.paPath, S.el.dataset.paKey); return; }      // a tap, not a drag
     const path = S.el.dataset.paPath, key = S.el.dataset.paKey, d = this.inkData(path);
     if (!d) { this.redraw(S.el.dataset.paPath, S.el.dataset.paKey); return; }
+    this.anchorInk(S.el, S.s);
     (d.sections[key] = d.sections[key] || []).push(S.s);
     this.record({ type: 'add', path, key, s: S.s });
     if (S.el.paChild) S.el.paChild.draw(); else this.redraw(S.el.dataset.paPath, S.el.dataset.paKey);
@@ -2428,16 +2642,27 @@ class PenInk extends Plugin {
     for (let i = list.length - 1; i >= 0; i--) {
       const s = list[i];
       if ((E.only === 'pen' && isHighlight(s)) || (E.only === 'hl' && !isHighlight(s))) continue;
+      const shown = shownAs(el, s);
+      if (shown && shown.boxes) {   // shown as a highlight over its characters: touching it erases it whole
+        if (!shown.boxes.some(([l, t, rr, b]) => x >= l - radius && x <= rr + radius && y >= t - radius && y <= b + radius)) continue;
+        list.splice(i, 1);
+        const action = { type: 'erase', path, key, s, index: i };
+        if (batch) batch.items.push(action); else this.record(action);
+        changed = true;
+        continue;
+      }
+      const [ox, oy] = shiftOf(el, s), sx = x - ox, sy = y - oy;   // the eraser, relative to where the stroke is shown
       const bx = strokeBox(s, r.width), pad = radius + s.width / 2;
-      if (x < bx[0] - pad || x > bx[2] + pad || y < bx[1] - pad || y > bx[3] + pad) continue;   // nowhere near
+      if (sx < bx[0] - pad || sx > bx[2] + pad || sy < bx[1] - pad || sy > bx[3] + pad) continue;   // nowhere near
       let action;
       if (partial) {
-        const news = cutStroke(s, r.width, x, y, radius);
+        const news = cutStroke(s, r.width, sx, sy, radius);
         if (!news) continue;
+        for (const piece of news) delete piece.b;   // a piece no longer ends on the stroke's last character
         list.splice(i, 1, ...news);
         action = { type: 'replace', path, key, index: i, old: s, news };
       } else {
-        if (!eraserHits(s, r.width, x, y, radius)) continue;
+        if (!eraserHits(s, r.width, sx, sy, radius)) continue;
         list.splice(i, 1);
         action = { type: 'erase', path, key, s, index: i };
       }
@@ -2476,10 +2701,12 @@ class PenInk extends Plugin {
     if (poly.length < 2) return;
     // A drawing is picked if the loop surrounds any part of it, or the loop's line touches it.
     for (const el of this.sections(st.root)) {
-      const r = frameOf(el), w = r.width;
       for (const s of this.strokesFor(el.dataset.paPath, el.dataset.paKey)) {
-        const pts = s.pts.map(p => [p[0] * w * r.s + r.left, p[1] * r.s + r.top]);
-        if (loopPicks(poly, pts, (s.width / 2) * r.s + 4)) this.selected.add(s);
+        const r = frameFor(el, s), w = r.width, boxes = shownBoxes(el, s);
+        // A highlight shown over its characters is picked by its line bands (where it's shown).
+        const picked = boxes ? boxes.some(([l, t, rr, b]) => loopPicks(poly, [[l, (t + b) / 2], [rr, (t + b) / 2]], (b - t) / 2 + 4))
+          : loopPicks(poly, s.pts.map(p => [p[0] * w * r.s + r.left, p[1] * r.s + r.top]), (s.width / 2) * r.s + 4);
+        if (picked) this.selected.add(s);
       }
     }
     this.showSelection(st);
@@ -2518,7 +2745,12 @@ class PenInk extends Plugin {
   selectionRect(st) {
     let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
     for (const { el, s } of this.selectionItems(st)) {
-      const rc = frameOf(el), pad = (s.width / 2) * rc.s + 6;
+      const boxes = shownBoxes(el, s);
+      if (boxes) {
+        for (const [bl, bt, br, bb] of boxes) { l = Math.min(l, bl - 6); r = Math.max(r, br + 6); t = Math.min(t, bt - 6); b = Math.max(b, bb + 6); }
+        continue;
+      }
+      const rc = frameFor(el, s), pad = (s.width / 2) * rc.s + 6;
       for (const p of s.pts) {
         const x = p[0] * rc.width * rc.s + rc.left, y = p[1] * rc.s + rc.top;
         l = Math.min(l, x - pad); r = Math.max(r, x + pad); t = Math.min(t, y - pad); b = Math.max(b, y + pad);
@@ -2581,7 +2813,7 @@ class PenInk extends Plugin {
   startMove(st, e, mode = 'move') {
     const items = this.selectionItems(st), b = st.selBox;
     const M = { id: e.pointerId, mode, x0: e.clientX, y0: e.clientY, box: { ...b },
-      items: items.map(i => { const f = frameOf(i.el); return { ...i, f, w: f.width, sc: f.s, before: clone(i.s.pts), bw: i.s.width, brot: i.s.rot }; }) };
+      items: items.map(i => { const f = frameFor(i.el, i.s); return { ...i, f, w: f.width, sc: f.s, before: clone(i.s.pts), bw: i.s.width, brot: i.s.rot }; }) };
     if (mode === 'rotate') {
       M.c = [(b.left + b.right) / 2, (b.top + b.bottom) / 2];
       M.a0 = Math.atan2(e.clientY - M.c[1], e.clientX - M.c[0]);
@@ -2627,7 +2859,8 @@ class PenInk extends Plugin {
         }
       }
     }
-    for (const el of new Set(M.items.map(it => it.el))) if (el.paChild) el.paChild.draw();
+    const moving = new Set(M.items.map(it => it.s));   // shown as strokes while they're dragged
+    for (const el of new Set(M.items.map(it => it.el))) if (el.paChild) el.paChild.draw(moving);
     this.updateSelectionBox(st);
   }
 
@@ -2644,7 +2877,7 @@ class PenInk extends Plugin {
       const ell = it.s.geom === 'ellipse';
       const was = { pts: it.before, width: it.bw, ...(ell ? { rot: it.brot === undefined ? null : it.brot } : {}) };
       const now = { pts: clone(it.s.pts), width: it.s.width, ...(ell ? { rot: it.s.rot === undefined ? null : it.s.rot } : {}) };
-      const r0 = frameOf(it.el);
+      const r0 = frameFor(it.el, it.s);
       const xs = it.s.pts.map(p => p[0] * r0.width * r0.s + r0.left), ys = it.s.pts.map(p => p[1] * r0.s + r0.top);
       const target = this.sectionAt(st.root, (Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2);
       if (target && target !== it.el && target.dataset.paPath === it.path) {
@@ -2655,11 +2888,20 @@ class PenInk extends Plugin {
         if (moved.rot == null) delete moved.rot;
         if (idx >= 0) list.splice(idx, 1);
         const d = this.inkData(it.path), nkey = target.dataset.paKey;
+        this.anchorInk(target, moved);
         (d.sections[nkey] = d.sections[nkey] || []).push(moved);
         if (this.selected.delete(it.s)) this.selected.add(moved);
         changes.push({ type: 'erase', path: it.path, key: it.key, s: it.s, index: idx }, { type: 'add', path: it.path, key: nkey, s: moved });
         touched.add(target);
       } else {
+        // Where its text lies as it did when drawn, a moved stroke takes the characters it covers
+        // now. Where the text moved, it keeps following its first character, moved by the drag
+        // (a highlight no longer spans the same characters, so it drops its last one).
+        if (it.s.a || it.s.b) {
+          was.a = it.s.a ? clone(it.s.a) : null; was.b = it.s.b ? clone(it.s.b) : null;
+          if (asDrawn(it.el, it.s)) this.anchorInk(it.el, it.s); else delete it.s.b;
+          now.a = it.s.a ? clone(it.s.a) : null; now.b = it.s.b ? clone(it.s.b) : null;
+        }
         changes.push({ type: 'edit', path: it.path, key: it.key, s: it.s, before: was, after: now });
       }
       this.saveInk(it.path);
@@ -2711,6 +2953,7 @@ class PenInk extends Plugin {
       const w = frameOf(i.el).width, c = clone(i.s);
       c.pts = c.pts.map(p => { const q = p.slice(); q[0] = +(p[0] + 16 / w).toFixed(4); q[1] = +(p[1] + 16).toFixed(1); return q; });
       if (c.seed) c.seed = newSeed();
+      delete c.b;   // nudged off its characters: it follows the first one, like the original
       const d = this.inkData(i.path);
       (d.sections[i.key] = d.sections[i.key] || []).push(c);
       adds.push({ type: 'add', path: i.path, key: i.key, s: c });
@@ -2756,7 +2999,8 @@ class PenInk extends Plugin {
     if (!items.length || !box) return false;
     const s0 = frameOf(items[0].el).s;
     this.inkClip = { w: (box.right - box.left) / s0, h: (box.bottom - box.top) / s0, n: 0, strokes: items.map(({ el, s }) => {
-      const f = frameOf(el), c = clone(s);
+      const f = frameFor(el, s), c = clone(s);
+      delete c.a; delete c.b;   // pasted ink takes the text where it lands
       c.pts = s.pts.map(p => { const q = p.slice(); q[0] = +((p[0] * f.width * f.s + f.left - box.left) / f.s).toFixed(1); q[1] = +((p[1] * f.s + f.top - box.top) / f.s).toFixed(1); return q; });
       return c;
     }) };
@@ -2783,12 +3027,14 @@ class PenInk extends Plugin {
     const adds = [];
     for (const c0 of C.strokes) {
       const c = clone(c0), X = c.pts.map(p => left + p[0] * s), Y = c.pts.map(p => top + p[1] * s);
+      delete c.a; delete c.b;
       const el = this.sectionAt(st.root, (Math.min(...X) + Math.max(...X)) / 2, (Math.min(...Y) + Math.max(...Y)) / 2, keepSeed ? st.view.file.path : null);
       if (!el) continue;
       const f = frameOf(el), path = el.dataset.paPath, key = el.dataset.paKey, d = this.inkData(path);
       if (!d || (keepSeed && path !== st.view.file.path)) continue;   // recovered ink stays in its own note
       if (c.seed && !keepSeed) c.seed = newSeed();
       c.pts = c.pts.map((p, i) => { const q = p.slice(); q[0] = +((X[i] - f.left) / (f.width * f.s)).toFixed(4); q[1] = +((Y[i] - f.top) / f.s).toFixed(1); return q; });
+      this.anchorInk(el, c);
       (d.sections[key] = d.sections[key] || []).push(c);
       adds.push({ type: 'add', path, key, s: c });
     }
@@ -2855,6 +3101,7 @@ class PenInk extends Plugin {
       list.splice(0, list.length, ...(reverse ? a.before : a.after));
     } else if (a.type === 'edit') {
       Object.assign(a.s, clone(reverse ? a.before : a.after));
+      for (const k of ['a', 'b', 'rot']) if (a.s[k] === null) delete a.s[k];   // "none": drop the field, don't save a null
     } else if (a.type === 'replace') {
       if (!reverse) { const i = list.indexOf(a.old); if (i >= 0) list.splice(i, 1, ...a.news); }
       else {
