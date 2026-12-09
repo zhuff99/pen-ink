@@ -13,11 +13,13 @@ Pen Ink lets you write on your notes the way you would on paper. Circle the idea
 you'll want during review, sketch the diagram the text can't explain. Your ink floats over the note in reading view
 and is saved in its own file, so the Markdown underneath stays exactly as you wrote it.
 
-It's made for the iPad and Apple Pencil, and it works just as well with a mouse or another pen on desktop.
+It's made for the iPad and Apple Pencil, and it works just as well with a finger on your phone or a mouse or another
+pen on desktop.
 
-**New in 1.18:** letters keep their exact shape when you lift the pen, and ink stays editable after you move notes
-around. **1.17:** hide your ink for a moment, select all ink at once, and tool-shaped pointers. **1.15:** ink follows your edits, and ink from a rewritten
-paragraph can be brought back.
+**New in 1.19:** ink stays on the words you drew it on, even on a narrower screen where the lines wrap differently.
+**1.18:** letters keep their exact shape when you lift the pen, and ink stays editable after you move notes around.
+**1.17:** hide your ink for a moment, select all ink at once, and tool-shaped pointers. **1.16:** draw with a finger on
+phones. **1.15:** ink follows your edits, and ink from a rewritten paragraph can be brought back.
 [See what's new](https://github.com/zhuff99/pen-ink/blob/main/CHANGELOG.md)
 
 <p align="center">
@@ -104,10 +106,10 @@ started before 1.18 keep their `Annotations` folder.)
 | Device | Status |
 | --- | --- |
 | iPad with Apple Pencil | Tested |
+| iPhone (draw with a finger) | Tested |
 | Mac with mouse or trackpad | Tested |
-| Android tablets with a stylus | Should work, not yet confirmed |
+| Android phones and tablets (finger or stylus) | Should work, not yet confirmed |
 | Windows pen devices | Should work, not yet confirmed |
-| iPhone (draw with a finger) | Should work, not yet confirmed |
 | Linux | Should work, not yet confirmed |
 
 If you try one of the unconfirmed setups, an [issue](https://github.com/zhuff99/pen-ink/issues) saying whether it
